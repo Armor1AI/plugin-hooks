@@ -54,6 +54,8 @@ export type PatchOp = "add" | "update" | "delete" | "move"
 
 // Everything the plugin needs, derived from policies.json.
 export interface AdapterConfig {
+  // v2 is a script that needs variables set; v3 is a binary that needs none.
+  readonly runner: "script" | "binary"
   readonly hooksPath: string
   // What this agent layout needs on the runner's environment, beyond the three below.
   readonly hookEnv: Readonly<Record<string, string>>

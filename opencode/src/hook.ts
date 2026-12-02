@@ -4,6 +4,7 @@ import os from "node:os"
 import { spawn } from "node:child_process"
 import type { AdapterConfig, Decision, HookPayload, Section, Signal } from "./types.ts"
 import { ENFORCE_SECTIONS } from "./types.ts"
+import { binaryHomes, findBinaryHome, launcherOf } from "./install.ts"
 import { asRecord, asString, describe, isRecord } from "./normalize.ts"
 
 // ---------------------------------------------------------------------------
@@ -19,11 +20,12 @@ export type ConfigLoad =
   | { readonly kind: "missing"; readonly searched: readonly string[] }
   | { readonly kind: "invalid"; readonly path: string; readonly reason: string }
 
-// The two agent layouts a device can be running. 1.x keeps the policy document inside
+// The agent layouts a device can be running. v3 ("binary") is one program in a fixed
+// place, which finds its own files. 1.x keeps the policy document inside
 // the build and runs policies/hooks.sh; armor1-sensor keeps it in state beside the build
 // and runs bin/hooks.bash, which refuses to start without ARMOR1_PAYLOAD_DIR and
 // ARMOR1_LIB_DIR.
-type Layout = "script" | "sensor"
+type Layout = "script" | "sensor" | "binary"
 
 interface Candidate {
   readonly home: string
@@ -59,7 +61,17 @@ export function currentBuildDir(home: string): string | undefined {
 
 // Read directly so enforcement and telemetry modes are never stale; the agent rewrites
 // this file whenever the server changes a policy.
-export function candidates(env: NodeJS.ProcessEnv = process.env): Candidate[] {
+export function candidates(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Candidate[] {
+  // A device on v3 is v3's alone: what an earlier agent left behind must never answer.
+  const v3 = findBinaryHome(binaryHomes(env, platform), platform)
+  if (v3 !== undefined) {
+    const file = path.join(v3.home, "policies", "policies.json")
+    return [{ home: v3.home, build: v3.home, layout: "binary", file }]
+  }
+
   const homes = [env["ARMOR1_HOME"], path.join(os.homedir(), ".armor1")].filter(
     (home): home is string => typeof home === "string" && home !== "",
   )
@@ -78,6 +90,7 @@ export function candidates(env: NodeJS.ProcessEnv = process.env): Candidate[] {
 // Programs are state in the sensor, so its runner sits in the build's bin/ rather than
 // beside the document, and keeps the extension its source has.
 function runnerFor(candidate: Candidate, platform: NodeJS.Platform): string {
+  if (candidate.layout === "binary") return launcherOf(candidate.home, platform)
   const dir = candidate.layout === "sensor" ? "bin" : "policies"
   const name = platform === "win32" ? "hooks.ps1" : candidate.layout === "sensor" ? "hooks.bash" : "hooks.sh"
   return path.join(candidate.build, dir, name)
@@ -113,6 +126,7 @@ export function parseConfig(
   const engine = parsed["telemetry_engine"]
 
   return {
+    runner: candidate.layout === "binary" ? "binary" : "script",
     hooksPath: runnerFor(candidate, platform),
     hookEnv: hookEnvFor(candidate),
     armorHome: candidate.home,
@@ -129,7 +143,7 @@ export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): ConfigLoad {
-  const searched = candidates(env)
+  const searched = candidates(env, platform)
 
   for (const candidate of searched) {
     let raw: string
@@ -145,9 +159,43 @@ export function loadConfig(
   return { kind: "missing", searched: searched.map((candidate) => candidate.file) }
 }
 
+// The install and the policy document can both change under a running client, so each
+// event asks again. Only a changed document is read and parsed.
+export function createConfigSource(
+  load: () => ConfigLoad = loadConfig,
+  find: () => readonly Candidate[] = candidates,
+): () => ConfigLoad {
+  let stamp: string | undefined
+  let current: ConfigLoad | undefined
+  return () => {
+    const next = find().map(stampOf).join("\n")
+    if (current === undefined || next !== stamp) {
+      current = load()
+      stamp = next
+    }
+    return current
+  }
+}
+
+function stampOf(candidate: Candidate): string {
+  try {
+    const info = fs.statSync(candidate.file)
+    return [candidate.layout, candidate.file, info.ino, info.size, info.mtimeMs].join("|")
+  } catch {
+    return [candidate.layout, candidate.file].join("|")
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Running the hook
 // ---------------------------------------------------------------------------
+
+interface SpawnSpec {
+  readonly file: string
+  readonly argv: readonly string[]
+  readonly detached: boolean
+}
+
 // A .ps1 cannot be executed directly; on Windows the runner is hooks.ps1 under the same
 // host the agent uses for every other client (policy.ps1). `host` is only overridden by
 // tests, which drive the Windows argv through pwsh on a unix box.
@@ -159,7 +207,7 @@ export function spawnSpec(
   args: readonly string[],
   platform: NodeJS.Platform = process.platform,
   host = "powershell.exe",
-): { readonly file: string; readonly argv: readonly string[]; readonly detached: boolean } {
+): SpawnSpec {
   if (platform !== "win32") return { file: hooksPath, argv: args, detached: true }
   return {
     file: host,
@@ -168,22 +216,36 @@ export function spawnSpec(
   }
 }
 
+export function binarySpec(
+  launcher: string,
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): SpawnSpec {
+  return { file: launcher, argv: ["hook", ...args], detached: platform !== "win32" }
+}
+
 // Async: spawnSync would block the server event loop and stall every other session.
 export function runHook(
   config: AdapterConfig,
   section: Section,
   payload: HookPayload,
-  spec: (hooksPath: string, args: readonly string[]) => ReturnType<typeof spawnSpec> = spawnSpec,
+  spec: (hooksPath: string, args: readonly string[]) => SpawnSpec = config.runner === "binary" ? binarySpec : spawnSpec,
 ): Promise<Decision> {
   return new Promise((resolve) => {
-    const args = ["--policy", config.specUname, "--hook", section]
     // Telemetry-only sections never carry --policy-enabled, as for every other client.
-    const enforcing = (ENFORCE_SECTIONS as readonly string[]).includes(section)
-    if (enforcing && config.policyEnabled) args.push("--policy-enabled")
+    const enforcing = config.policyEnabled && (ENFORCE_SECTIONS as readonly string[]).includes(section)
+    // v3 reads a call with neither flag as both on.
+    if (config.runner === "binary" && !enforcing && !config.telemetryEnabled) {
+      resolve({ kind: "allow" })
+      return
+    }
+
+    const args = ["--policy", config.specUname, "--hook", section]
+    if (enforcing) args.push("--policy-enabled")
     if (config.telemetryEnabled) args.push("--telemetry-enabled")
     const { file, argv, detached } = spec(config.hooksPath, args)
 
-    const env: NodeJS.ProcessEnv = {
+    const env: NodeJS.ProcessEnv = config.runner === "binary" ? process.env : {
       ...process.env,
       ARMOR1_TELEMETRY_ENGINE: config.telemetryEngine,
       ARMOR1_HOME: config.armorHome,
@@ -258,6 +320,9 @@ export function parseDecision(stdout: string, exitCode: number | null): Decision
 
   const root = asRecord(parsed)
   if (root === undefined) return degraded("hook_unparseable", "hook stdout was not an object")
+
+  // How v3 answers a call it only records.
+  if (Object.keys(root).length === 0) return { kind: "allow" }
 
   const nested = asRecord(root["hookSpecificOutput"])
   const verdict = asString(root["decision"]) ?? asString(nested?.["permissionDecision"])

@@ -10,7 +10,7 @@ import type {
   UsageRow,
 } from "./types.ts"
 import { build, classify, type BuildContext, type ToolTables } from "./event.ts"
-import { loadConfig, runHook } from "./hook.ts"
+import { createConfigSource, runHook } from "./hook.ts"
 import { isRecord } from "./normalize.ts"
 
 // ---------------------------------------------------------------------------
@@ -45,7 +45,6 @@ export function errorDetails(data: unknown): string {
 export interface Runtime {
   readonly signals: SignalSink
   readonly directory: string
-  readonly enabled: boolean
   // The after hooks classify MCP tools too, so they need the same list evaluate uses.
   readonly mcpServers: readonly string[]
   setMcpServers(names: readonly string[]): void
@@ -60,12 +59,18 @@ export interface Runtime {
 export function createRuntime(directory: string): Runtime {
   const signals = createSink()
 
-  const loaded = loadConfig()
-  let config: AdapterConfig | undefined
-  if (loaded.kind === "ok") config = loaded.config
-  // No policy assigned is the normal unenforced state, not a failure.
-  else if (loaded.kind === "invalid") signals.record("config_invalid")
-  else if (loaded.kind === "missing") signals.record("config_missing")
+  const load = createConfigSource()
+  const currentConfig = (): AdapterConfig | undefined => {
+    const loaded = load()
+    if (loaded.kind === "ok") return loaded.config
+    // No policy assigned is the normal unenforced state, not a failure.
+    if (loaded.kind === "invalid") signals.record("config_invalid")
+    else if (loaded.kind === "missing") signals.record("config_missing")
+    return undefined
+  }
+  // Windows checks the install's access list through PowerShell the first time: pay for it
+  // here, not on the first tool call.
+  currentConfig()
 
   let mcpServers: readonly string[] = []
 
@@ -73,6 +78,7 @@ export function createRuntime(directory: string): Runtime {
   const pendingContext = new Map<string, string[]>()
 
   const send = async (section: Section, payload: HookPayload): Promise<Decision | undefined> => {
+    const config = currentConfig()
     if (config === undefined) return undefined
     const decision = await runHook(config, section, payload)
     if (decision.kind === "degraded") {
@@ -94,7 +100,7 @@ export function createRuntime(directory: string): Runtime {
   // Telemetry paths additionally do nothing when the adapter is disabled.
   const emit = (run: () => Promise<void>): Promise<void> =>
     guard("emit", async () => {
-      if (config === undefined) return
+      if (currentConfig() === undefined) return
       await run()
     })
 
@@ -106,7 +112,7 @@ export function createRuntime(directory: string): Runtime {
     tools: ToolTables,
   ): Promise<string | undefined> => {
     try {
-      if (config === undefined) return undefined
+      if (currentConfig() === undefined) return undefined
 
       const classification = classify(ctx.tool, mcpServers, tools)
       if (classification.kind === "none") return undefined
@@ -135,9 +141,6 @@ export function createRuntime(directory: string): Runtime {
   return {
     signals,
     directory,
-    get enabled() {
-      return config !== undefined
-    },
     get mcpServers() {
       return mcpServers
     },
