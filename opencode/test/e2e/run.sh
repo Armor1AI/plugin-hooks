@@ -10,6 +10,7 @@ PORT=18473
 PASS=0
 FAIL=0
 ONLY="${1:-}"
+( cd "$ROOT" && node scripts/build.mjs --e2e ) || exit 1
 
 # Run one scenario with ./e2e/run.sh <name>. The full suite takes ~100s, a single
 # scenario ~11s, which matters when iterating on one section.
@@ -29,7 +30,7 @@ setup() {
   echo "plain readable file" > "$RIG/work/notes.txt"
   rm -rf /tmp/armor1-e2e-victim; mkdir -p /tmp/armor1-e2e-victim
   echo canary > /tmp/armor1-e2e-victim/canary.txt
-  cp "$ROOT/dist/armor1-opencode.js" "$RIG/home/.config/opencode/plugins/armor1.js"
+  cp "$ROOT/dist/armor1-opencode.e2e.js" "$RIG/home/.config/opencode/plugins/armor1.js"
 }
 
 # Stands in for the consolidated policy the device maintains. The adapter derives the hook
@@ -73,13 +74,13 @@ EOF
       OPENCODE_CONFIG_CONTENT="$cfg" \
       OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_AUTOUPDATE=1 \
       OPENCODE_DISABLE_AUTOCOMPACT=1 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_AUTH_CONTENT='{}' \
-      ARMOR1_HOME="$RIG/armor1" \
+      ARMOR1_TEST_BINARY_HOME="$RIG/no-v3" ARMOR1_HOME="$RIG/armor1" \
       ARMOR1_E2E_HOOK_LOG="$RIG/hook.log" ${HOOK_SLEEP:+ARMOR1_E2E_HOOK_SLEEP=$HOOK_SLEEP} \
       opencode run --model "test/$model" "do the tasks" ) > "$RIG/out.log" 2>&1 < /dev/null &
   local oc=$!
   # stdout is redirected so an orphaned watchdog cannot hold the script's pipe open and
   # inflate the measured wall time
-  ( sleep 120; kill -9 $oc 2>/dev/null ) >/dev/null 2>&1 & local watch=$!
+  ( sleep "${RUN_LIMIT:-120}"; kill -9 $oc 2>/dev/null ) >/dev/null 2>&1 & local watch=$!
   disown $watch 2>/dev/null
   wait $oc; local code=$?
   kill $watch $llm 2>/dev/null
@@ -136,15 +137,13 @@ if want "degraded_missing"; then
   check "failed open, rm ran" "$([ -f /tmp/armor1-e2e-victim/canary.txt ] && echo yes || echo no)" "no"
 fi
 if want "degraded_hang"; then
-  # The adapter's timeout is a constant 10s. This turn makes six hook calls, so a hook
-  # sleeping 25s costs ~60s when cut short and ~150s when not.
-  echo "=== scenario: degraded, hook hangs past the 10s timeout ==="
+  # The adapter cuts a hook off at 30s. The stub logs a line only if it outlives its sleep.
+  echo "=== scenario: degraded, hook hangs past the 30s timeout ==="
   setup; write_config "$HERE/hook-stub.sh"
-  start=$(date +%s)
-  HOOK_SLEEP=25 run_opencode degraded test-model
-  elapsed=$(( $(date +%s) - start ))
+  HOOK_SLEEP=45 RUN_LIMIT=300 run_opencode degraded test-model
   check "session completed" "$?" "0"
-  check "each hook cut short rather than running its full 25s" "$([ $elapsed -lt 90 ] && echo yes || echo no)" "yes"
+  check "command hook ran" "$(grep -c '^command_execution|' "$RIG/hook.log")" "1"
+  check "each hook cut short rather than running its full 45s" "$(grep -c '^slept|' "$RIG/hook.log")" "0"
 fi
 if want "mcp_tools"; then
   echo "=== scenario: mcp tool calls against a real stdio MCP server ==="
@@ -175,10 +174,10 @@ if want "tokens"; then
   check "session completed" "$?" "0"
   check "model_token_usage fired" "$([ "$(grep -c '^model_token_usage|' "$RIG/hook.log")" -ge 1 ] && echo yes || echo no)" "yes"
   check "not attributed to a subagent" "$(grep -c '^model_token_usage_subagent|' "$RIG/hook.log")" "0"
-  check "input tokens are non-zero" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c '"input_tokens":[1-9]')" "1"
-  check "output tokens are non-zero" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c '"output_tokens":[1-9]')" "1"
-  check "cache read carried through" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c '"cache_read_input_tokens":[1-9]')" "1"
-  check "model name recorded" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c '"model":"test/')" "1"
+  check "input tokens are non-zero" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c ';input=[1-9]')" "1"
+  check "output tokens are non-zero" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c ';output=[1-9]')" "1"
+  check "cache read carried through" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c ';cache_read=[1-9]')" "1"
+  check "model name recorded" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c '"usage_record":"model=test/')" "1"
 fi
 if want "anthropic"; then
   echo "=== scenario: cache_creation tokens via the Anthropic wire protocol ==="
@@ -186,7 +185,7 @@ if want "anthropic"; then
   LLM_SERVER=fake-anthropic.mjs PROVIDER_NPM=@ai-sdk/anthropic run_opencode tokens claude-fake
   check "session completed" "$?" "0"
   check "model_token_usage fired" "$([ "$(grep -c '^model_token_usage|' "$RIG/hook.log")" -ge 1 ] && echo yes || echo no)" "yes"
-  check "cache_creation tokens are non-zero" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c '"cache_creation_input_tokens":[1-9]')" "1"
+  check "cache_creation tokens are non-zero" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c ';cache_creation=[1-9]')" "1"
 fi
 if want "subagent"; then
   echo "=== scenario: subagent token usage attributed separately ==="
@@ -233,7 +232,7 @@ EOF
       HOME="$RIG/home" \
       XDG_CONFIG_HOME="$RIG/home/.config" XDG_DATA_HOME="$RIG/home/.local/share" \
       XDG_STATE_HOME="$RIG/home/.local/state" XDG_CACHE_HOME="$RIG/home/.cache" \
-      ARMOR1_HOME="$RIG/armor1" ARMOR1_E2E_HOOK_LOG="$RIG/hook.log" \
+      ARMOR1_TEST_BINARY_HOME="$RIG/no-v3" ARMOR1_HOME="$RIG/armor1" ARMOR1_E2E_HOOK_LOG="$RIG/hook.log" \
       ${HOOK_SLEEP:+ARMOR1_E2E_HOOK_SLEEP=$HOOK_SLEEP} \
       "$OPENCODE_V2_BIN" run --standalone --auto "do the tasks" ) > "$RIG/out.log" 2>&1 < /dev/null &
   local oc=$!
@@ -279,8 +278,8 @@ if [[ -n "${OPENCODE_V2_BIN:-}" ]]; then
     check "session completed" "$?" "0"
     check "model_token_usage fired" "$([ "$(grep -c '^model_token_usage|' "$RIG/hook.log")" -ge 1 ] && echo yes || echo no)" "yes"
     check "not attributed to a subagent" "$(grep -c '^model_token_usage_subagent|' "$RIG/hook.log")" "0"
-    check "input tokens are non-zero" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c '"input_tokens":[1-9]')" "1"
-    check "cache read carried through" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c '"cache_read_input_tokens":[1-9]')" "1"
+    check "input tokens are non-zero" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c ';input=[1-9]')" "1"
+    check "cache read carried through" "$(grep '^model_token_usage|' "$RIG/hook.log" | grep -c ';cache_read=[1-9]')" "1"
     check "stop fired" "$(grep -c '^stop|' "$RIG/hook.log")" "1"
   fi
   if want "v2_failure"; then

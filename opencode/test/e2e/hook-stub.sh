@@ -10,7 +10,10 @@ while [[ $# -gt 0 ]]; do
 done
 payload=$(cat)
 [[ -n "$ARMOR1_E2E_HOOK_LOG" ]] && echo "$hook|$payload" >> "$ARMOR1_E2E_HOOK_LOG"
-[[ -n "$ARMOR1_E2E_HOOK_SLEEP" ]] && sleep "$ARMOR1_E2E_HOOK_SLEEP"
+if [[ -n "$ARMOR1_E2E_HOOK_SLEEP" ]]; then
+  sleep "$ARMOR1_E2E_HOOK_SLEEP"
+  echo "slept|$hook" >> "$ARMOR1_E2E_HOOK_LOG"
+fi
 
 deny() { printf '{"decision":"deny","reason":"%s"}\n' "$1"; exit 0; }
 allow() { printf '{"decision":"allow"}\n'; exit 0; }
