@@ -104,14 +104,24 @@ test("a home without its own marker is not v3", () => {
     assert.equal(findBinaryHome(homes(system, "/nonexistent"), "darwin", () => true), undefined)
 })
 
-test("a v3 home missing its launcher lets calls through and never brings v2 back", async () => {
-  const home = v3("experimental")
-  fs.unlinkSync(path.join(home, "bin", "armor1"))
-  const load = await withV3(home, () => loadConfig({ ARMOR1_HOME: v2() }))
-  assert.ok(load.kind === "ok")
-  assert.equal(load.config.runner, "binary")
-  const decision = await runHook(load.config, "command_execution", payload)
-  assert.equal(decision.kind, "degraded")
+test("a v3 home whose launcher is missing, a folder or a link is off, never v2", async () => {
+  const make = {
+    missing: (launcher: string) => fs.unlinkSync(launcher),
+    folder: (launcher: string) => {
+      fs.unlinkSync(launcher)
+      fs.mkdirSync(launcher)
+    },
+    link: (launcher: string) => {
+      fs.renameSync(launcher, `${launcher}.real`)
+      fs.symlinkSync(`${launcher}.real`, launcher)
+    },
+  }
+  for (const [name, broken] of Object.entries(make)) {
+    const home = v3("experimental")
+    broken(path.join(home, "bin", "armor1"))
+    const load = await withV3(home, () => loadConfig({ ARMOR1_HOME: v2() }))
+    assert.equal(load.kind, "missing", name)
+  }
 })
 
 test("ownership: another user's, world-writable and linked files are refused", () => {
