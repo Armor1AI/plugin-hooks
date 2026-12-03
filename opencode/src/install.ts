@@ -50,7 +50,8 @@ export function binaryHomes(
 
 // v3 writes its mode to config/install; v2 has no such file, even in the same folder.
 // A folder that only looks like a protected install may be another user's, so its
-// contents count only once it is known to belong to the system.
+// contents count only once it is known to belong to the system. These are the paths v3
+// itself requires; the launcher is checked apart, so a broken one never brings v2 back.
 export function findBinaryHome(
   homes: readonly BinaryHome[],
   platform: NodeJS.Platform = process.platform,
@@ -58,15 +59,9 @@ export function findBinaryHome(
 ): BinaryHome | undefined {
   return homes.find(({ home, mode }) => {
     const marker = path.join(home, "config", "install")
-    const launcher = launcherOf(home, platform)
     try {
       if (!fs.lstatSync(marker).isFile()) return false
-      // As v3 does, the launcher counts once placed. A home without one is still v3's: its
-      // hook then fails to start, which lets the call through, and never brings v2 back.
-      const paths = [home, path.dirname(marker), marker]
-      for (const placed of [path.dirname(launcher), launcher].filter(exists)) paths.push(placed)
-      if (paths.includes(launcher) && !fs.lstatSync(launcher).isFile()) return false
-      if (mode === "protected" && !trusted(paths, platform)) return false
+      if (mode === "protected" && !trusted([home, path.dirname(marker), marker], platform)) return false
       return fs.readFileSync(marker, "utf8").split("\n")[0]?.trim() === mode
     } catch {
       return false
@@ -74,12 +69,19 @@ export function findBinaryHome(
   })
 }
 
-function exists(file: string): boolean {
+// The launcher, if it is safe to run: a plain file, and on a protected install the system's.
+export function usableLauncher(
+  { home, mode }: BinaryHome,
+  platform: NodeJS.Platform = process.platform,
+  trusted: (paths: readonly string[], platform: NodeJS.Platform) => boolean = trustedPaths,
+): string | undefined {
+  const launcher = launcherOf(home, platform)
   try {
-    fs.lstatSync(file)
-    return true
+    if (!fs.lstatSync(launcher).isFile()) return undefined
+    if (mode === "protected" && !trusted([path.dirname(launcher), launcher], platform)) return undefined
+    return launcher
   } catch {
-    return false
+    return undefined
   }
 }
 
