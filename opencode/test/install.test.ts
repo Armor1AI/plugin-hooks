@@ -121,6 +121,21 @@ test("a marked v3 home that cannot run leaves the hooks off, never v2", async ()
   }
 })
 
+test("a v3 marker this user can't reach still means v3, so hooks stay off", async () => {
+  const home = v3("protected")
+  const config = path.join(home, "config")
+  fs.chmodSync(config, 0o000)
+  try {
+    assert.equal(findV3([home], "darwin").kind, "on", "the launcher is still there to run")
+    fs.unlinkSync(path.join(home, "bin", "armor1"))
+    assert.deepEqual(findV3([home], "darwin"), { kind: "off" })
+    const load = await withV3(home, () => loadConfig({ ARMOR1_HOME: v2() }))
+    assert.equal(load.kind, "missing")
+  } finally {
+    fs.chmodSync(config, 0o755)
+  }
+})
+
 test("a launcher reached through a link still runs", () => {
   const home = v3("experimental")
   const launcher = path.join(home, "bin", "armor1")

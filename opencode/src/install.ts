@@ -40,10 +40,22 @@ export type V3 =
   | { readonly kind: "on"; readonly home: string }
 
 export function findV3(homes: readonly string[], platform: NodeJS.Platform = process.platform): V3 {
-  const marked = homes.filter((home) => fs.existsSync(path.join(home, "config", "install")))
+  const marked = homes.filter((home) => hasMarker(path.join(home, "config", "install")))
   if (marked.length === 0) return { kind: "absent" }
   const home = marked.find((home) => isFile(launcherOf(home, platform)))
   return home === undefined ? { kind: "off" } : { kind: "on", home }
+}
+
+// Only "no such file" means no marker. A marker that can't be reached, say behind a folder
+// this user can't open, still means v3, so v2 is never used by mistake.
+function hasMarker(file: string): boolean {
+  try {
+    fs.lstatSync(file)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return code !== "ENOENT" && code !== "ENOTDIR"
+  }
 }
 
 function isFile(file: string): boolean {
