@@ -68,9 +68,6 @@ export function createRuntime(directory: string): Runtime {
     else if (loaded.kind === "missing") signals.record("config_missing")
     return undefined
   }
-  // Windows checks the install's access list through PowerShell the first time: pay for it
-  // here, not on the first tool call.
-  currentConfig()
 
   let mcpServers: readonly string[] = []
 

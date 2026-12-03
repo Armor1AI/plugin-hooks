@@ -4,7 +4,7 @@ import os from "node:os"
 import { spawn } from "node:child_process"
 import type { AdapterConfig, Decision, HookPayload, Section, Signal } from "./types.ts"
 import { ENFORCE_SECTIONS } from "./types.ts"
-import { binaryHomes, findBinaryHome, launcherOf, usableLauncher } from "./install.ts"
+import { binaryHomes, findV3, launcherOf } from "./install.ts"
 import { asRecord, asString, describe, isRecord } from "./normalize.ts"
 
 // ---------------------------------------------------------------------------
@@ -65,13 +65,10 @@ export function candidates(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): Candidate[] {
-  // A device on v3 is v3's alone: what an earlier agent left behind must never answer.
-  const v3 = findBinaryHome(binaryHomes(env, platform), platform)
-  if (v3 !== undefined) {
-    // v3's, but nothing safe to run: off, so every call goes ahead.
-    if (usableLauncher(v3, platform) === undefined) return []
-    const file = path.join(v3.home, "policies", "policies.json")
-    return [{ home: v3.home, build: v3.home, layout: "binary", file }]
+  const v3 = findV3(binaryHomes(env, platform), platform)
+  if (v3.kind === "off") return []
+  if (v3.kind === "on") {
+    return [{ home: v3.home, build: v3.home, layout: "binary", file: path.join(v3.home, "policies", "policies.json") }]
   }
 
   const homes = [env["ARMOR1_HOME"], path.join(os.homedir(), ".armor1")].filter(
