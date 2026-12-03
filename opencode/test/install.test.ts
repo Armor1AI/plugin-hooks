@@ -13,7 +13,11 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "armor1-v3-"))
 after(() => fs.rmSync(root, { recursive: true, force: true }))
 const temp = (): string => fs.mkdtempSync(path.join(root, "home-"))
 const document = (remediation: boolean, telemetry: boolean): string =>
-  JSON.stringify({ policies: { "opencode-policy": { remediation_mode: remediation, telemetry_mode: telemetry } } })
+  JSON.stringify({
+    remediation_mode: true,
+    telemetry_mode: true,
+    policies: { "opencode-policy": { remediation_mode: remediation, telemetry_mode: telemetry } },
+  })
 
 function v3(marker: string | undefined, modes: [boolean, boolean] = [true, true]): string {
   const home = temp()
@@ -74,9 +78,7 @@ test("the homes are the ones v3 uses on each system", async () => {
       "/Library/Application Support/Armor1",
       "/Users/n/Library/Application Support/Armor1",
     ])
-    assert.deepEqual(at({}, "linux", "/home/n"), ["/var/lib/armor1", "/home/n/.local/share/armor1"])
-    assert.deepEqual(at({ XDG_DATA_HOME: "/data" }, "linux", "/home/n")[1], "/data/armor1")
-    assert.deepEqual(at({ XDG_DATA_HOME: "relative" }, "linux", "/home/n")[1], "/home/n/.local/share/armor1")
+    assert.deepEqual(at({}, "linux", "/home/n"), [], "Linux is not supported")
     assert.deepEqual(at({ ProgramData: "D:\\PD", LOCALAPPDATA: "D:\\LA" }, "win32", "C:\\Users\\n"), [
       "D:\\PD\\Armor1",
       "D:\\LA\\Armor1",
@@ -210,4 +212,23 @@ test("a running client follows v2 to v3 and back, and a changed policy", async (
     fs.unlinkSync(path.join(home, "config", "install"))
     assert.equal(runner(), "script")
   })
+})
+
+test("v3 enforces or records only when the document and the policy both say so", async () => {
+  const home = v3("experimental")
+  const write = (doc: Record<string, unknown>) =>
+    fs.writeFileSync(
+      path.join(home, "policies", "policies.json"),
+      JSON.stringify({ ...doc, policies: { "opencode-policy": { remediation_mode: true, telemetry_mode: true } } }),
+    )
+  write({ remediation_mode: false, telemetry_mode: true })
+  let load = await withV3(home, () => loadConfig({}))
+  assert.ok(load.kind === "ok")
+  assert.equal(load.config.policyEnabled, false)
+  assert.equal(load.config.telemetryEnabled, true)
+  write({ remediation_mode: true })
+  load = await withV3(home, () => loadConfig({}))
+  assert.ok(load.kind === "ok")
+  assert.equal(load.config.policyEnabled, true)
+  assert.equal(load.config.telemetryEnabled, false)
 })

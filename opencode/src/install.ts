@@ -28,22 +28,20 @@ export function binaryHomes(
   const override = process.env["ARMOR1_TEST_BINARY_HOME"]
   if (override !== undefined) return [{ home: override, mode: "experimental" }]
 
-  const p = platform === "win32" ? path.win32 : path.posix
+  if (platform === "darwin") {
+    return [
+      { home: "/Library/Application Support/Armor1", mode: "protected" },
+      { home: path.posix.join(userHome, "Library", "Application Support", "Armor1"), mode: "experimental" },
+    ]
+  }
+  // macOS and Windows only.
+  if (platform !== "win32") return []
+
+  const p = path.win32
   const absolute = (value: string | undefined, fallback: string): string =>
     value !== undefined && p.isAbsolute(value) ? value : fallback
-
-  let system: string
-  let user: string
-  if (platform === "darwin") {
-    system = "/Library/Application Support/Armor1"
-    user = p.join(userHome, "Library", "Application Support", "Armor1")
-  } else if (platform === "win32") {
-    system = p.join(absolute(env["ProgramData"], "C:\\ProgramData"), "Armor1")
-    user = p.join(absolute(env["LOCALAPPDATA"], p.join(userHome, "AppData", "Local")), "Armor1")
-  } else {
-    system = "/var/lib/armor1"
-    user = p.join(absolute(env["XDG_DATA_HOME"], p.join(userHome, ".local", "share")), "armor1")
-  }
+  const system = p.join(absolute(env["ProgramData"], "C:\\ProgramData"), "Armor1")
+  const user = p.join(absolute(env["LOCALAPPDATA"], p.join(userHome, "AppData", "Local")), "Armor1")
   return [
     { home: system, mode: "protected" },
     { home: user, mode: "experimental" },

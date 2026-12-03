@@ -124,6 +124,9 @@ export function parseConfig(
   if (!isRecord(entry)) return { kind: "unassigned" }
 
   const engine = parsed["telemetry_engine"]
+  // v3 switches a mode on only when the document and the policy both say so.
+  const on = (key: string): boolean =>
+    entry[key] === true && (candidate.layout !== "binary" || parsed[key] === true)
 
   return {
     runner: candidate.layout === "binary" ? "binary" : "script",
@@ -133,8 +136,8 @@ export function parseConfig(
     settingsFile: path.join(candidate.home, "config", "settings.json"),
     telemetryEngine: typeof engine === "string" && engine !== "" ? engine : "interpreter",
     specUname: SPEC_UNAME,
-    policyEnabled: entry["remediation_mode"] === true,
-    telemetryEnabled: entry["telemetry_mode"] === true,
+    policyEnabled: on("remediation_mode"),
+    telemetryEnabled: on("telemetry_mode"),
     timeoutMs: HOOK_TIMEOUT_MS,
   }
 }
