@@ -97,13 +97,21 @@ test("a protected home wins, and counts only when it is trusted", () => {
   assert.equal(findBinaryHome(homes(system, user), "darwin", () => false)?.home, user)
 })
 
-test("a home without its own marker and launcher is not v3", () => {
+test("a home without its own marker is not v3", () => {
   const none = v3(undefined)
   const wrong = v3("experimental")
-  const noLauncher = v3("protected")
-  fs.unlinkSync(path.join(noLauncher, "bin", "armor1"))
-  for (const system of [none, wrong, noLauncher, "/nonexistent"])
+  for (const system of [none, wrong, "/nonexistent"])
     assert.equal(findBinaryHome(homes(system, "/nonexistent"), "darwin", () => true), undefined)
+})
+
+test("a v3 home missing its launcher lets calls through and never brings v2 back", async () => {
+  const home = v3("experimental")
+  fs.unlinkSync(path.join(home, "bin", "armor1"))
+  const load = await withV3(home, () => loadConfig({ ARMOR1_HOME: v2() }))
+  assert.ok(load.kind === "ok")
+  assert.equal(load.config.runner, "binary")
+  const decision = await runHook(load.config, "command_execution", payload)
+  assert.equal(decision.kind, "degraded")
 })
 
 test("ownership: another user's, world-writable and linked files are refused", () => {
