@@ -60,16 +60,27 @@ export function findBinaryHome(
     const marker = path.join(home, "config", "install")
     const launcher = launcherOf(home, platform)
     try {
-      if (!fs.lstatSync(marker).isFile() || !fs.lstatSync(launcher).isFile()) return false
-      if (mode === "protected") {
-        const paths = [home, path.dirname(marker), marker, path.dirname(launcher), launcher]
-        if (!trusted(paths, platform)) return false
-      }
+      if (!fs.lstatSync(marker).isFile()) return false
+      // As v3 does, the launcher counts once placed. A home without one is still v3's: its
+      // hook then fails to start, which lets the call through, and never brings v2 back.
+      const paths = [home, path.dirname(marker), marker]
+      for (const placed of [path.dirname(launcher), launcher].filter(exists)) paths.push(placed)
+      if (paths.includes(launcher) && !fs.lstatSync(launcher).isFile()) return false
+      if (mode === "protected" && !trusted(paths, platform)) return false
       return fs.readFileSync(marker, "utf8").split("\n")[0]?.trim() === mode
     } catch {
       return false
     }
   })
+}
+
+function exists(file: string): boolean {
+  try {
+    fs.lstatSync(file)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function trustedPaths(paths: readonly string[], platform: NodeJS.Platform): boolean {
