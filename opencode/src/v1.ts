@@ -105,6 +105,7 @@ export const Armor1Plugin = async ({ directory }: PluginInput) => {
       })
     },
 
+    // An ask runs here: V1 calls `permission.ask` only when its own config already asks.
     "tool.execute.before": async (input: ToolBeforeInput, output: ToolOutput): Promise<void> => {
       const denial = await rt.evaluate(
         context(input.sessionID, input.tool, input.callID),
@@ -116,6 +117,8 @@ export const Armor1Plugin = async ({ directory }: PluginInput) => {
     },
 
     "tool.execute.after": async (input: ToolAfterInput, output: ToolAfterOutput): Promise<void> => {
+      // V1 never prompts for our ask, but the entry is still made.
+      rt.forgetAsk(input.callID, input.tool)
       // Runs for every tool before telemetry, so a slow or failing hook cannot cost the
       // model its context.
       await rt.guard("inject", async () => {

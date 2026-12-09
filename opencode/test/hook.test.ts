@@ -150,10 +150,6 @@ test("degrades rather than denying on malformed stdout", () => {
   assert.equal(parseDecision('{"nothing":true}', 0).kind, "degraded")
 })
 
-test("downgrades ask, which OpenCode cannot express", () => {
-  assert.equal(parseDecision('{"decision":"ask","reason":"?"}', 0).kind, "degraded")
-})
-
 test("supplies a default deny reason", () => {
   const d = parseDecision('{"decision":"deny"}', 0)
   assert.deepEqual(d, { kind: "deny", reason: "blocked by Armor1 policy" })
@@ -191,7 +187,6 @@ test("a degraded result names its own signal instead of leaving it to be guessed
     ["[1,2]", "hook_unparseable"],
     ['{"nothing":true}', "hook_unparseable"],
     ['{"decision":"maybe"}', "hook_unparseable"],
-    ['{"decision":"ask","reason":"?"}', "hook_ask_downgraded"],
   ]
   for (const [stdout, signal] of cases) {
     const d = parseDecision(stdout, 0)
@@ -375,4 +370,13 @@ test("runs the sensor's hooks.ps1 through PowerShell with every variable it requ
   assert.equal(seen.libDir, path.join(home, "1.4.0+abc", "lib"))
   assert.equal(seen.settings, path.join(home, "config", "settings.json"))
   assert.equal(seen.engine, "interpreter")
+})
+
+test("an ask is a decision with its reason, in either answer shape", () => {
+  assert.deepEqual(parseDecision('{"decision":"ask","reason":"why"}', 0), { kind: "ask", reason: "why" })
+  assert.deepEqual(
+    parseDecision('{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"why"}}', 0),
+    { kind: "ask", reason: "why" },
+  )
+  assert.equal(parseDecision('{"decision":"ask"}', 0).kind, "ask")
 })

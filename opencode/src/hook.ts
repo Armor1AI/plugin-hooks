@@ -343,7 +343,13 @@ export function parseDecision(stdout: string, exitCode: number | null): Decision
     const context = asString(root["reason"]) ?? asString(nested?.["additionalContext"])
     return context === undefined ? { kind: "allow" } : { kind: "allow", context }
   }
-  if (verdict === "ask") return degraded("hook_ask_downgraded", "hook returned ask, unsupported by OpenCode")
+  if (verdict === "ask") {
+    const reason =
+      asString(root["reason"]) ??
+      asString(nested?.["permissionDecisionReason"]) ??
+      "Armor1 policy asks before this runs"
+    return { kind: "ask", reason }
+  }
 
   return degraded("hook_unparseable", `unrecognised decision "${verdict}"`)
 }

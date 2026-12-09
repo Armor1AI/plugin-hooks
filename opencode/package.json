@@ -1,6 +1,6 @@
 {
   "name": "armor1-opencode-plugin",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Armor1 policy adapter plugin for OpenCode",

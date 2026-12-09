@@ -39,8 +39,8 @@ test("maps the five enforcement surfaces", () => {
   assert.deepEqual(classify("websearch", []), { kind: "builtin", section: "network_access" })
 })
 
-test("ignores tools with no policy surface in phase 1", () => {
-  for (const tool of ["glob", "grep", "todowrite", "task", "skill", "lsp", "question"]) {
+test("ignores tools with no policy surface", () => {
+  for (const tool of ["todowrite", "task", "skill", "lsp", "question"]) {
     assert.deepEqual(classify(tool, []), { kind: "none" }, tool)
   }
 })
