@@ -75,16 +75,16 @@ shared verbatim; only registration and the tool-routing table differ.
 
 ## What it covers
 
-Fifteen of the eighteen sections other clients install.
+Seventeen of the twenty sections other clients install.
 
 | Section | Type | Fires on (V1 / V2) |
 |---|---|---|
-| `command_execution` | enforcement | `bash` / `shell`, `execute` |
-| `file_access_read` | enforcement | `read` |
+| `command_execution` | enforcement | `bash` / `shell`, and on V2 any other shell OpenCode starts |
+| `file_access_read` | enforcement | `read`, `grep`, `glob` (their path, else the project dir) |
 | `file_access_write` | enforcement | `write`, `edit`, `apply_patch` / `patch` |
 | `network_access` | enforcement | `webfetch`, `websearch` |
 | `mcp` | enforcement | an MCP tool id / an MCP call parsed from `execute` code |
-| `post_shell_execution` | telemetry | command tools, after they run |
+| `post_shell_execution` | telemetry | command tools and V2 `execute`, after they run |
 | `post_write_file` | telemetry | write tools, after they run |
 | `post_network_access` | telemetry | web tools, after they run |
 | `post_mcp` | telemetry | MCP tools, after they run |
@@ -94,11 +94,26 @@ Fifteen of the eighteen sections other clients install.
 | `stop_failure` | telemetry | a provider error |
 | `model_token_usage` | telemetry | end of each turn |
 | `model_token_usage_subagent` | telemetry | end of a subagent's turn |
+| `skill_invocation` | telemetry | `skill`, before it runs |
+| `subagent_start` | telemetry | `task` / `subagent`, before it runs |
 
-Enforcement sections can block a call. Telemetry sections only report.
+Enforcement sections can block or, on V2, ask. Telemetry sections only report.
 
-Not built: `subagent_start`, `subagent_stop`, and `session_end`, which has no OpenCode
-equivalent.
+Not built: `subagent_stop`, and `session_end`, which has no OpenCode equivalent.
+
+### Ask
+
+On V2 an `ask` is remembered by call id, and `permission.hook("evaluate")` turns OpenCode's own
+check for that call into a prompt. The hook runs after config rules and saved approvals, so an
+"Allow always" cannot skip it. A tool that never asks OpenCode for permission runs. V1 calls
+`permission.ask` only when its own config already asks, so on V1 an ask runs, as before.
+
+### Shells the tool hook did not see
+
+V2 `shell.hook("create.before")` fires for every shell OpenCode starts. It carries no call id,
+so commands the `shell` tool hook already checked are matched by text and skipped; anything
+else is checked as `command_execution` and thrown on deny. There is nobody to prompt there, so
+an ask runs.
 
 ### MCP on V2 goes through code mode, and still reaches the hooks
 
@@ -107,8 +122,8 @@ V2 exposes MCP tools only inside the `execute` tool, as model-written TypeScript
 the same `execute.before` / `execute.after` hooks as a direct call, named `server_tool` and
 sharing the parent call's id (`packages/core/src/tool.ts`), so it is gated as `mcp` and
 reported as `post_mcp` with its real arguments and result. A deny fails that one call inside
-the program. The `execute` wrapper itself passes through `command_execution` with the code as
-the command. The plugin does not parse program text.
+the program. The `execute` wrapper itself is only recorded, as `post_shell_execution` with the
+code as the command. The plugin does not parse program text.
 
 ---
 
@@ -116,7 +131,7 @@ the command. The plugin does not parse program text.
 
 These are the non-obvious rules. Each follows from a specific OpenCode behavior.
 
-**One throw site.** A crash looks exactly like a policy denial, so a bug that throws would
+**Only a deny throws.** A crash looks exactly like a policy denial, so a bug that throws would
 silently deny the user's work. Every hook body is wrapped; only an explicit deny throws. True
 on both lines: a throw in either the before or after hook aborts the call.
 

@@ -176,3 +176,35 @@ test("V1 after hook resolves an MCP tool and sends post_mcp", async () => {
   const sections = fs.readFileSync(log, "utf8").trim().split("\n")
   assert.deepEqual(sections, ["mcp", "post_mcp"], `sections: ${JSON.stringify(sections)}`)
 })
+
+// A hooks.sh that answers ask to every section and logs each section it was called with.
+const askHome = () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "armor1-v1-ask-"))
+  const policies = path.join(home, "current", "policies")
+  fs.mkdirSync(policies, { recursive: true })
+  fs.writeFileSync(path.join(policies, "policies.json"), JSON.stringify({
+    telemetry_engine: "interpreter",
+    policies: { "opencode-policy": { spec_uname: "opencode-policy", remediation_mode: true, telemetry_mode: true } },
+  }))
+  const log = path.join(home, "sections.log")
+  fs.writeFileSync(path.join(policies, "hooks.sh"),
+    `#!/bin/bash\nwhile [[ $# -gt 0 ]]; do case "$1" in --hook) echo "$2" >> ${log}; shift 2 ;; *) shift ;; esac; done\ncat >/dev/null\nprintf '{"decision":"ask","reason":"armor1 asks"}\\n'\n`)
+  fs.chmodSync(path.join(policies, "hooks.sh"), 0o755)
+  process.env["ARMOR1_HOME"] = home
+  return { sections: () => fs.readFileSync(log, "utf8").trim().split("\n") }
+}
+
+test("V1 runs an asked call, since it cannot prompt for one its config allows", async () => {
+  askHome()
+  const hooks = await Armor1Plugin({ directory: "/work" })
+  await assert.doesNotReject(() =>
+    hooks["tool.execute.before"]!({ sessionID: "s", tool: "bash", callID: "c1" }, { args: { command: "git push" } }))
+})
+
+test("V1 records skill and task calls as their own sections", async () => {
+  const rig = askHome()
+  const hooks = await Armor1Plugin({ directory: "/work" })
+  await hooks["tool.execute.before"]!({ sessionID: "s", tool: "skill", callID: "c1" }, { args: { name: "pdf" } })
+  await hooks["tool.execute.before"]!({ sessionID: "s", tool: "task", callID: "c2" }, { args: { subagent_type: "general" } })
+  assert.deepEqual(rig.sections(), ["skill_invocation", "subagent_start"])
+})

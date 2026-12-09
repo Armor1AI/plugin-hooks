@@ -3,6 +3,7 @@ import type {
   ErrorHookPayload,
   HookEventName,
   PayloadAnnotations,
+  ObserveSection,
   PostToolSection,
   PromptHookPayload,
   Section,
@@ -23,6 +24,8 @@ import { type McpResolution, isRecord, resolveMcpTool, scanPatch, toAbsolute } f
 export interface ToolTables {
   readonly enforce: Readonly<Record<string, EnforceSection>>
   readonly telemetry: Readonly<Record<string, PostToolSection>>
+  // Recorded before the call runs, never enforced.
+  readonly observe: Readonly<Record<string, ObserveSection>>
 }
 
 // Reads have no post section: nothing changed to report.
@@ -30,6 +33,8 @@ export const V1_TOOLS: ToolTables = {
   enforce: {
     bash: "command_execution",
     read: "file_access_read",
+    grep: "file_access_read",
+    glob: "file_access_read",
     write: "file_access_write",
     edit: "file_access_write",
     apply_patch: "file_access_write",
@@ -44,15 +49,20 @@ export const V1_TOOLS: ToolTables = {
     webfetch: "post_network_access",
     websearch: "post_network_access",
   },
+  observe: {
+    skill: "skill_invocation",
+    task: "subagent_start",
+  },
 }
 
-// `execute` runs model-authored TypeScript in a sandbox with no fs, process or network.
-// Routed as command execution because the code string is what a policy needs to see.
+// `execute` runs model-authored TypeScript in a sandbox with no fs, process or network, and
+// every tool it calls goes through the tool hooks itself, so it is only recorded.
 export const V2_TOOLS: ToolTables = {
   enforce: {
     shell: "command_execution",
-    execute: "command_execution",
     read: "file_access_read",
+    grep: "file_access_read",
+    glob: "file_access_read",
     write: "file_access_write",
     edit: "file_access_write",
     // V2's name for apply_patch. Same patchText envelope; the only write tool GPT models
@@ -71,6 +81,10 @@ export const V2_TOOLS: ToolTables = {
     patch: "post_write_file",
     webfetch: "post_network_access",
     websearch: "post_network_access",
+  },
+  observe: {
+    skill: "skill_invocation",
+    subagent: "subagent_start",
   },
 }
 
@@ -151,6 +165,15 @@ const OLD_STRING_KEYS = ["oldString", "old_string"] as const
 const NEW_STRING_KEYS = ["newString", "new_string"] as const
 const URL_KEYS = ["url"] as const
 const QUERY_KEYS = ["query", "q"] as const
+// V1 names the skill `name` and the agent `subagent_type`; V2 uses `id` and `agent`.
+const SKILL_KEYS = ["id", "name"] as const
+const AGENT_KEYS = ["agent", "subagent_type"] as const
+
+// A shell call runs in its `workdir` when it names one.
+function shellContext(ctx: BuildContext, args: Readonly<Record<string, unknown>>): BuildContext {
+  const workdir = str(args, "workdir")
+  return workdir === undefined ? ctx : { ...ctx, cwd: toAbsolute(workdir, ctx.cwd) }
+}
 
 // Generic so each builder keeps its exact event and section type.
 function envelope<E extends HookEventName, S extends Section>(ctx: SessionContext, event: E, section: S) {
@@ -280,7 +303,7 @@ export function build(
     return {
       section,
       payloads: [
-        toolPayload(ctx, "PreToolUse", { command: str(args, ...COMMAND_KEYS) ?? "" }, {
+        toolPayload(shellContext(ctx, args), "PreToolUse", { command: str(args, ...COMMAND_KEYS) ?? "" }, {
           section,
           opencode_tool: ctx.tool,
         }),
@@ -300,7 +323,8 @@ export function build(
   }
 
   if (section === "file_access_read") {
-    const filePath = str(args, ...FILE_PATH_KEYS)
+    // grep and glob search the project dir when no path is given.
+    const filePath = str(args, ...FILE_PATH_KEYS) ?? (ctx.tool === "grep" || ctx.tool === "glob" ? ctx.cwd : undefined)
     if (filePath === undefined) return { section, payloads: [], signals: [] }
     return {
       section,
@@ -357,7 +381,7 @@ export function buildAfter(
     return {
       section,
       payloads: [
-        toolPayload(ctx, "PostToolUse", { command: str(args, ...COMMAND_KEYS) ?? "" }, {
+        toolPayload(shellContext(ctx, args), "PostToolUse", { command: str(args, ...COMMAND_KEYS) ?? "" }, {
           section,
           opencode_tool: ctx.tool,
         }, { exit_code: exitCode, tool_use_failed: toolUseFailed }),
@@ -384,6 +408,17 @@ export function buildAfter(
     ),
     signals: targets.signals,
   }
+}
+
+export function buildObserve(
+  ctx: BuildContext,
+  section: ObserveSection,
+  args: Readonly<Record<string, unknown>>,
+): ToolHookPayload {
+  const input = section === "skill_invocation"
+    ? { skill: str(args, ...SKILL_KEYS) ?? "" }
+    : { agent_type: str(args, ...AGENT_KEYS) ?? "" }
+  return toolPayload(ctx, "PreToolUse", input, { section, opencode_tool: ctx.tool })
 }
 
 export function buildPrompt(

@@ -9,7 +9,7 @@ import type {
   UsageLedger,
   UsageRow,
 } from "./types.ts"
-import { build, classify, type BuildContext, type ToolTables } from "./event.ts"
+import { build, buildObserve, classify, type BuildContext, type ToolTables } from "./event.ts"
 import { createConfigSource, runHook } from "./hook.ts"
 import { isRecord } from "./normalize.ts"
 
@@ -49,7 +49,10 @@ export interface Runtime {
   readonly mcpServers: readonly string[]
   setMcpServers(names: readonly string[]): void
   send(section: Section, payload: HookPayload): Promise<Decision | undefined>
+  // The deny reason, or undefined. An ask is remembered by call id for the permission hook.
   evaluate(ctx: BuildContext, args: Record<string, unknown>, tools: ToolTables): Promise<string | undefined>
+  askOf(callID: string): string | undefined
+  forgetAsk(callID: string, tool: string): void
   takeContext(callID: string): readonly string[] | undefined
   clearContext(): void
   guard(label: string, run: () => Promise<void>): Promise<void>
@@ -73,6 +76,10 @@ export function createRuntime(directory: string): Runtime {
 
   // A note from an allow decision, held until the after hook where it can be appended.
   const pendingContext = new Map<string, string[]>()
+  // OpenCode prompts from its own permission check, which runs after the before hook.
+  // A list per call id: code-mode calls nested in `execute` all carry the parent's id.
+  // Not cleared when a session ends, since other sessions' calls may still be waiting.
+  const pendingAsk = new Map<string, { tool: string; reason: string }[]>()
 
   const send = async (section: Section, payload: HookPayload): Promise<Decision | undefined> => {
     const config = currentConfig()
@@ -111,6 +118,12 @@ export function createRuntime(directory: string): Runtime {
     try {
       if (currentConfig() === undefined) return undefined
 
+      const observed = tools.observe[ctx.tool]
+      if (observed !== undefined) {
+        await send(observed, buildObserve(ctx, observed, args))
+        return undefined
+      }
+
       const classification = classify(ctx.tool, mcpServers, tools)
       if (classification.kind === "none") return undefined
 
@@ -119,15 +132,18 @@ export function createRuntime(directory: string): Runtime {
 
       for (const signal of result.signals) signals.record(signal)
 
+      let ask: string | undefined
       for (const payload of result.payloads) {
         const decision = await send(result.section, payload)
         if (decision?.kind === "deny") return decision.reason
+        if (decision?.kind === "ask") ask ??= decision.reason
         if (decision?.kind === "allow" && decision.context !== undefined) {
           const existing = pendingContext.get(ctx.callID) ?? []
           existing.push(decision.context)
           pendingContext.set(ctx.callID, existing)
         }
       }
+      if (ask !== undefined) pendingAsk.set(ctx.callID, [...(pendingAsk.get(ctx.callID) ?? []), { tool: ctx.tool, reason: ask }])
       return undefined
     } catch {
       signals.record("adapter_exception")
@@ -146,6 +162,16 @@ export function createRuntime(directory: string): Runtime {
     },
     send,
     evaluate,
+    askOf(callID) {
+      return pendingAsk.get(callID)?.[0]?.reason
+    },
+    forgetAsk(callID, tool) {
+      const asks = pendingAsk.get(callID)
+      if (asks === undefined) return
+      const index = asks.findIndex((ask) => ask.tool === tool)
+      if (index !== -1) asks.splice(index, 1)
+      if (asks.length === 0) pendingAsk.delete(callID)
+    },
     takeContext(callID) {
       const contexts = pendingContext.get(callID)
       pendingContext.delete(callID)

@@ -23,7 +23,11 @@ export type TelemetrySection =
   | "stop_failure"
   | "model_token_usage"
   | "model_token_usage_subagent"
+  | "skill_invocation"
+  | "subagent_start"
 export type Section = EnforceSection | TelemetrySection
+
+export type ObserveSection = "skill_invocation" | "subagent_start"
 
 // Telemetry sections a builtin after-hook can produce. MCP and session-level are separate.
 export type PostToolSection = Exclude<
@@ -35,6 +39,8 @@ export type PostToolSection = Exclude<
   | "stop_failure"
   | "model_token_usage"
   | "model_token_usage_subagent"
+  | "skill_invocation"
+  | "subagent_start"
 >
 
 // ---------------------------------------------------------------------------
@@ -142,6 +148,7 @@ export type Decision =
   // An allow may carry a note, appended to the tool result.
   | { readonly kind: "allow"; readonly context?: string }
   | { readonly kind: "deny"; readonly reason: string }
+  | { readonly kind: "ask"; readonly reason: string }
   // Carries the signal so callers need not infer it from the reason text.
   | { readonly kind: "degraded"; readonly signal: Signal; readonly reason: string }
 
@@ -151,7 +158,6 @@ export type Signal =
   | "hook_spawn_failed"
   | "hook_timeout"
   | "hook_unparseable"
-  | "hook_ask_downgraded"
   | "adapter_exception"
   | "mcp_ambiguous"
   | "patch_unparseable"

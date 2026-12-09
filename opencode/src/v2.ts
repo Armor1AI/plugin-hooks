@@ -41,10 +41,25 @@ interface V2ToolAfter {
   error?: unknown
 }
 
+interface V2PermissionEvaluate {
+  readonly source?: { readonly id?: string }
+  effect: "allow" | "ask" | "deny"
+  message?: string
+}
+
+interface V2ShellCreate {
+  readonly command: string
+  readonly cwd: string
+}
+
+type HookApi = { hook(name: string, cb: (event: never) => void | Promise<void>): Promise<unknown> }
+
 interface V2Context {
   readonly location?: { readonly directory?: string }
-  readonly tool: { hook(name: string, cb: (event: never) => void | Promise<void>): Promise<unknown> }
-  readonly session: { hook(name: string, cb: (event: never) => void | Promise<void>): Promise<unknown> }
+  readonly tool: HookApi
+  readonly session: HookApi
+  readonly permission: HookApi
+  readonly shell: HookApi
   readonly event: { subscribe(options: { signal: AbortSignal }): AsyncIterable<unknown> }
   readonly mcp: { list(): Promise<unknown> }
 }
@@ -134,7 +149,7 @@ export function createV2Setup() {
     // V2 runs every MCP tool called from code mode through the same tool hooks as a direct
     // call, named server_tool with the parent call's id, so no program-text parsing is needed.
     const placeable = async (tool: string): Promise<void> => {
-      if (tool in V2_TOOLS.enforce || tool in V2_TOOLS.telemetry || notServers.has(tool)) return
+      if (tool in V2_TOOLS.enforce || tool in V2_TOOLS.telemetry || tool in V2_TOOLS.observe || notServers.has(tool)) return
       if (resolveMcpTool(tool, mcpServers).kind !== "none") return
       await refreshMcpServers()
       if (resolveMcpTool(tool, mcpServers).kind === "none") notServers.add(tool)
@@ -157,18 +172,55 @@ export function createV2Setup() {
       )
     }
 
+    // Shell commands the before hook already checked, by call id: the shell hook carries
+    // only the command text. Anything else that starts a shell is checked there.
+    const checked = new Map<string, string>()
+
     await ctx.tool.hook("execute.before", async (event: V2ToolBefore) => {
       await rt.guard("mcp_list", () => placeable(event.tool))
+      const args = argsOf(event.input)
       const denial = await rt.evaluate(
         context(event.sessionID, event.tool, event.id, event.messageID),
-        argsOf(event.input),
+        args,
         V2_TOOLS,
       )
-      // The only throw on the V2 path.
+      if (denial !== undefined) throw new Error(denial)
+      if (event.tool === "shell" && typeof args["command"] === "string") {
+        checked.set(event.id, args["command"])
+      }
+    })
+
+    // Runs after config rules and saved approvals, so a saved "Allow always" cannot skip
+    // an ask. Tools pass their call id as `source.id`.
+    await ctx.permission.hook("evaluate", async (event: V2PermissionEvaluate) => {
+      await rt.guard("permission", async () => {
+        const reason = event.source?.id === undefined ? undefined : rt.askOf(event.source.id)
+        if (reason === undefined || event.effect === "deny") return
+        event.effect = "ask"
+        event.message = reason
+      })
+    })
+
+    // There is nobody to prompt here, so an ask runs.
+    await ctx.shell.hook("create.before", async (event: V2ShellCreate) => {
+      const seen = [...checked].find(([, command]) => command === event.command)
+      if (seen !== undefined) {
+        checked.delete(seen[0])
+        return
+      }
+      const denial = await rt.evaluate(
+        { tool: "shell", sessionID: "", turnID: "", callID: "", cwd: directory },
+        { command: event.command, workdir: event.cwd },
+        V2_TOOLS,
+      )
+      rt.takeContext("")
+      rt.forgetAsk("", "shell")
       if (denial !== undefined) throw new Error(denial)
     })
 
     await ctx.tool.hook("execute.after", async (event: V2ToolAfter) => {
+      checked.delete(event.id)
+      rt.forgetAsk(event.id, event.tool)
       await rt.guard("inject", async () => {
         const contexts = rt.takeContext(event.id)
         if (contexts !== undefined && contexts.length > 0 && event.status === "completed") {

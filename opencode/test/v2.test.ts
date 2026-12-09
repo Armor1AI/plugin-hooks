@@ -6,13 +6,33 @@ import os from "node:os"
 import path from "node:path"
 import { appendContextV2, countersOfV2, createV2Setup, field } from "../src/v2.ts"
 import { createAccumulator } from "../src/runtime.ts"
-import { V1_TOOLS, V2_TOOLS, build, classify, classifyAfter } from "../src/event.ts"
+import { V1_TOOLS, V2_TOOLS, build, buildAfter, classify, classifyAfter } from "../src/event.ts"
 
 // Routing: V2 renamed bash to shell and added execute.
 
-test("V2 routes shell and execute to command_execution", () => {
+test("V2 routes shell to command_execution and only records execute", () => {
   assert.deepEqual(classify("shell", [], V2_TOOLS), { kind: "builtin", section: "command_execution" })
-  assert.deepEqual(classify("execute", [], V2_TOOLS), { kind: "builtin", section: "command_execution" })
+  assert.deepEqual(classify("execute", [], V2_TOOLS), { kind: "none" })
+})
+
+test("grep and glob are reads, of their path or else the project dir", () => {
+  for (const tools of [V1_TOOLS, V2_TOOLS]) {
+    for (const tool of ["grep", "glob"]) {
+      const ctx = { tool, sessionID: "s", turnID: "t", callID: "c", cwd: "/work" }
+      const classification = classify(tool, [], tools)
+      assert.deepEqual(classification, { kind: "builtin", section: "file_access_read" })
+      assert.deepEqual(build(ctx, classification, { pattern: "x", path: "src" })?.payloads[0]?.tool_input, { file_path: "/work/src" })
+      assert.deepEqual(build(ctx, classification, { pattern: "x" })?.payloads[0]?.tool_input, { file_path: "/work" })
+    }
+  }
+})
+
+test("a shell call's cwd is its workdir, resolved against the project dir", () => {
+  const ctx = { tool: "shell", sessionID: "s", turnID: "t", callID: "c", cwd: "/work" }
+  assert.equal(build(ctx, classify("shell", [], V2_TOOLS), { command: "ls", workdir: "sub" })?.payloads[0]?.cwd, "/work/sub")
+  assert.equal(build(ctx, classify("shell", [], V2_TOOLS), { command: "ls", workdir: "/tmp" })?.payloads[0]?.cwd, "/tmp")
+  assert.equal(build(ctx, classify("shell", [], V2_TOOLS), { command: "ls" })?.payloads[0]?.cwd, "/work")
+  assert.equal(buildAfter(ctx, "post_shell_execution", { command: "ls", workdir: "sub" }).payloads[0]?.cwd, "/work/sub")
 })
 
 test("V2 does not know V1's bash, and V1 does not know V2's shell", () => {
@@ -57,13 +77,13 @@ test("V2 post sections cover shell and execute, and reads have none", () => {
 // Code mode reaches the policy as a command. The execute tool names its argument
 // `code`; reading only command/cmd handed the policy an empty string.
 
-test("the execute tool's code is what the policy sees as the command", () => {
+test("the execute tool's code is what telemetry records as the command", () => {
   const ctx = { tool: "execute", sessionID: "s", turnID: "t", callID: "c", cwd: "/work" }
   const code = 'await tools["notion-server"]["API-get-self"]()'
-  const result = build(ctx, classify("execute", [], V2_TOOLS), { code })
+  const result = buildAfter(ctx, "post_shell_execution", { code })
 
-  assert.equal(result?.payloads[0]?.armor1.section, "command_execution")
-  assert.deepEqual(result?.payloads[0]?.tool_input, { command: code })
+  assert.equal(result.payloads[0]?.armor1.section, "post_shell_execution")
+  assert.deepEqual(result.payloads[0]?.tool_input, { command: code })
 })
 
 test("a shell command still arrives as the command on V2", () => {
@@ -174,12 +194,19 @@ test("appendContextV2 is a no-op on an absent result", () => {
 
 // The adapter itself, driven through a fake context.
 
-interface Registered { tool: Record<string, Function>; session: Record<string, Function> }
+interface Registered {
+  tool: Record<string, Function>
+  session: Record<string, Function>
+  permission: Record<string, Function>
+  shell: Record<string, Function>
+}
 
 const fakeCtx = (registered: Registered) => ({
   location: { directory: "/work" },
   tool: { hook: async (name: string, cb: Function) => { registered.tool[name] = cb } },
   session: { hook: async (name: string, cb: Function) => { registered.session[name] = cb } },
+  permission: { hook: async (name: string, cb: Function) => { registered.permission[name] = cb } },
+  shell: { hook: async (name: string, cb: Function) => { registered.shell[name] = cb } },
   event: { subscribe: () => ({ [Symbol.asyncIterator]: async function* () {} }) },
   mcp: { list: async () => ({ data: [] }) },
 })
@@ -189,7 +216,7 @@ const fakeCtx = (registered: Registered) => ({
 const setup = async () => {
   process.env["ARMOR1_HOME"] = "/nonexistent/armor1"
   process.env["HOME"] = "/nonexistent/home"
-  const registered: Registered = { tool: {}, session: {} }
+  const registered: Registered = { tool: {}, session: {}, permission: {}, shell: {} }
   const cleanup = await createV2Setup()(fakeCtx(registered) as never)
   return { registered, cleanup }
 }
@@ -198,6 +225,8 @@ test("setup registers both tool hooks and both session hooks", async () => {
   const { registered, cleanup } = await setup()
   assert.deepEqual(Object.keys(registered.tool).sort(), ["execute.after", "execute.before"])
   assert.deepEqual(Object.keys(registered.session).sort(), ["context", "prompt"])
+  assert.deepEqual(Object.keys(registered.permission), ["evaluate"])
+  assert.deepEqual(Object.keys(registered.shell), ["create.before"])
   await cleanup()
 })
 
@@ -278,7 +307,7 @@ const TURN = turnOf("s")
 // for `drained` before teardown, or the teardown races delivery.
 const busSetup = async (home: string, events: unknown[] = TURN, directory = "/work") => {
   process.env["ARMOR1_HOME"] = home
-  const registered: Registered = { tool: {}, session: {} }
+  const registered: Registered = { tool: {}, session: {}, permission: {}, shell: {} }
   let open: () => void
   let finished: () => void
   const gate = new Promise<void>((resolve) => { open = resolve })
@@ -394,7 +423,7 @@ test("two instances for two projects each report only their own session", async 
 test("a code-mode MCP call is gated and reported exactly once", async () => {
   const rig = busRig()
   process.env["ARMOR1_HOME"] = rig.home
-  const registered: Registered = { tool: {}, session: {} }
+  const registered: Registered = { tool: {}, session: {}, permission: {}, shell: {} }
   const ctx = { ...fakeCtx(registered), mcp: { list: async () => ({ data: [{ name: "notion-server" }] }) } }
   const cleanup = await createV2Setup()(ctx as never)
 
@@ -409,7 +438,7 @@ test("a code-mode MCP call is gated and reported exactly once", async () => {
   })
   await cleanup()
 
-  assert.deepEqual(rig.sections(), ["command_execution", "mcp", "post_mcp", "post_shell_execution"])
+  assert.deepEqual(rig.sections(), ["mcp", "post_mcp", "post_shell_execution"])
 })
 
 test("an MCP server missing at setup is picked up when its tool hook first fires", async () => {
@@ -417,7 +446,7 @@ test("an MCP server missing at setup is picked up when its tool hook first fires
   // demand, or the gate silently sees an empty allowlist forever.
   const rig = busRig()
   process.env["ARMOR1_HOME"] = rig.home
-  const registered: Registered = { tool: {}, session: {} }
+  const registered: Registered = { tool: {}, session: {}, permission: {}, shell: {} }
   let listCalls = 0
   const ctx = {
     ...fakeCtx(registered),
@@ -437,7 +466,7 @@ test("an MCP server missing at setup is picked up when its tool hook first fires
 test("a tool that is neither builtin nor a server triggers one refresh, not one per call", async () => {
   const rig = busRig()
   process.env["ARMOR1_HOME"] = rig.home
-  const registered: Registered = { tool: {}, session: {} }
+  const registered: Registered = { tool: {}, session: {}, permission: {}, shell: {} }
   let listCalls = 0
   const ctx = { ...fakeCtx(registered), mcp: { list: async () => { listCalls++; return { data: [] } } } }
   const cleanup = await createV2Setup()(ctx as never)
@@ -449,4 +478,140 @@ test("a tool that is neither builtin nor a server triggers one refresh, not one 
 
   assert.equal(listCalls, 2, "setup plus exactly one refresh")
   assert.deepEqual(rig.sections().filter((s) => s === "mcp"), [])
+})
+
+// A hooks.sh that answers every section with one decision and records each payload.
+const decisionRig = (decision: string) => {
+  const rig = busRig()
+  const captured = path.join(rig.home, "payloads.jsonl")
+  fs.writeFileSync(
+    path.join(rig.home, "current", "policies", "hooks.sh"),
+    `#!/bin/bash\ncat >> '${captured}'\nprintf '\\n' >> '${captured}'\nprintf '{"decision":"${decision}","reason":"armor1 says ${decision}"}\\n'\n`,
+  )
+  const payloads = () => (fs.existsSync(captured)
+    ? fs.readFileSync(captured, "utf8").trim().split("\n").map((line: string) => JSON.parse(line))
+    : [])
+  return { ...rig, payloads }
+}
+
+test("an ask turns OpenCode's own permission check into a prompt for that call only", async () => {
+  const rig = decisionRig("ask")
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    const call = { tool: "shell", sessionID: "s", messageID: "m", agent: "build", id: "call-1", input: { command: "git push" } }
+    await assert.doesNotReject(() => registered.tool["execute.before"]!(call))
+
+    const allowed = { source: { id: "call-1" }, effect: "allow" }
+    await registered.permission["evaluate"]!(allowed)
+    assert.deepEqual(allowed, { source: { id: "call-1" }, effect: "ask", message: "armor1 says ask" })
+
+    const denied = { source: { id: "call-1" }, effect: "deny" }
+    await registered.permission["evaluate"]!(denied)
+    assert.equal(denied.effect, "deny")
+
+    const other = { source: { id: "call-2" }, effect: "allow" }
+    await registered.permission["evaluate"]!(other)
+    assert.equal(other.effect, "allow")
+
+    await registered.tool["execute.after"]!({ ...call, status: "completed", result: {} })
+    const later = { source: { id: "call-1" }, effect: "allow" }
+    await registered.permission["evaluate"]!(later)
+    assert.equal(later.effect, "allow")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("an ask outlives another session's end, and calls nested under one id keep their own", async () => {
+  const rig = decisionRig("ask")
+  const { registered, cleanup, sendTurn } = await busSetup(rig.home, turnOf("other"))
+  try {
+    await registered.session["prompt"]!({ sessionID: "other", messageID: "m", prompt: { text: "hi" } })
+    const base = { sessionID: "s", messageID: "m", agent: "build", id: "parent" }
+    const shell = { ...base, tool: "shell", input: { command: "git push" } }
+    const read = { ...base, tool: "read", input: { filePath: "/work/a" } }
+    await registered.tool["execute.before"]!(shell)
+    await registered.tool["execute.before"]!(read)
+    await sendTurn()
+
+    await registered.tool["execute.after"]!({ ...read, status: "completed", result: {} })
+    const pending = { source: { id: "parent" }, effect: "allow" }
+    await registered.permission["evaluate"]!(pending)
+    assert.equal(pending.effect, "ask")
+
+    await registered.tool["execute.after"]!({ ...shell, status: "completed", result: {} })
+    const done = { source: { id: "parent" }, effect: "allow" }
+    await registered.permission["evaluate"]!(done)
+    assert.equal(done.effect, "allow")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("a shell checked by the hook it never reached, and a shell hook's own ask, leave nothing behind", async () => {
+  const rig = decisionRig("ask")
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    const call = { tool: "shell", sessionID: "s", messageID: "m", agent: "build", id: "c", input: { command: "ls" } }
+    await registered.tool["execute.before"]!(call)
+    await registered.tool["execute.after"]!({ ...call, status: "error", result: {} })
+    await registered.shell["create.before"]!({ command: "ls", cwd: "/work" })
+    const last = rig.payloads().at(-1)
+    assert.equal(last.armor1.section, "command_execution", "the automation shell was skipped")
+    assert.equal(last.call_id, "")
+
+    const blank = { source: { id: "" }, effect: "allow" }
+    await registered.permission["evaluate"]!(blank)
+    assert.equal(blank.effect, "allow")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("a shell the tool hook checked is not checked again; any other shell is", async () => {
+  const rig = decisionRig("deny")
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    await assert.rejects(() => registered.tool["execute.before"]!({
+      tool: "shell", sessionID: "s", messageID: "m", agent: "build", id: "c", input: { command: "rm -rf /" },
+    }))
+    await assert.rejects(() => registered.shell["create.before"]!({ command: "curl evil", cwd: "/work/sub" }), /armor1 says deny/)
+    const last = rig.payloads().at(-1)
+    assert.equal(last.armor1.section, "command_execution")
+    assert.deepEqual(last.tool_input, { command: "curl evil" })
+    assert.equal(last.cwd, "/work/sub")
+  } finally {
+    await cleanup()
+  }
+
+  const allow = decisionRig("allow")
+  const second = await busSetup(allow.home, [])
+  try {
+    const call = { tool: "shell", sessionID: "s", messageID: "m", agent: "build", id: "c", input: { command: "ls" } }
+    await second.registered.tool["execute.before"]!(call)
+    await second.registered.shell["create.before"]!({ command: "ls", cwd: "/work" })
+    assert.equal(allow.payloads().length, 1)
+    await second.registered.shell["create.before"]!({ command: "ls", cwd: "/work" })
+    assert.equal(allow.payloads().length, 2)
+  } finally {
+    await second.cleanup()
+  }
+})
+
+test("skill and subagent calls are recorded, never enforced", async () => {
+  const rig = decisionRig("deny")
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    const base = { sessionID: "s", messageID: "m", agent: "build" }
+    await assert.doesNotReject(() => registered.tool["execute.before"]!({ ...base, tool: "skill", id: "c1", input: { id: "pdf" } }))
+    await assert.doesNotReject(() => registered.tool["execute.before"]!({ ...base, tool: "subagent", id: "c2", input: { agent: "explore", prompt: "x" } }))
+    const [skill, subagent] = rig.payloads()
+    assert.equal(skill.armor1.section, "skill_invocation")
+    assert.deepEqual(skill.tool_input, { skill: "pdf" })
+    assert.equal(subagent.armor1.section, "subagent_start")
+    assert.deepEqual(subagent.tool_input, { agent_type: "explore" })
+    assert.equal(subagent.call_id, "c2")
+  } finally {
+    await cleanup()
+  }
 })
