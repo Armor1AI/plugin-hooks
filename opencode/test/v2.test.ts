@@ -615,3 +615,51 @@ test("skill and subagent calls are recorded, never enforced", async () => {
     await cleanup()
   }
 })
+
+test("a shell started in another folder is checked even when the tool hook checked the same command", async () => {
+  const rig = decisionRig("allow")
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    const call = { tool: "shell", sessionID: "s", messageID: "m", agent: "build", id: "c", input: { command: "ls" } }
+    await registered.tool["execute.before"]!(call)
+    await registered.shell["create.before"]!({ command: "ls", cwd: "/restricted" })
+    assert.equal(rig.payloads().length, 2, "the shell in /restricted was checked")
+    assert.equal(rig.payloads().at(-1).cwd, "/restricted")
+    await registered.shell["create.before"]!({ command: "ls", cwd: "/work" })
+    assert.equal(rig.payloads().length, 2, "the tool's own shell was not checked again")
+
+    await registered.tool["execute.before"]!({ ...call, id: "c2", input: { command: "ls", workdir: "sub" } })
+    await registered.shell["create.before"]!({ command: "ls", cwd: "sub" })
+    assert.equal(rig.payloads().length, 3, "a relative folder is resolved before matching")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("an allowed call nested under the same id does not remove a sibling's ask", async () => {
+  const rig = decisionRig("allow")
+  fs.writeFileSync(
+    path.join(rig.home, "current", "policies", "hooks.sh"),
+    `#!/bin/bash\nif grep -q 'git push'; then d=ask; else d=allow; fi\nprintf '{"decision":"%s","reason":"armor1 says %s"}\\n' $d $d\n`,
+  )
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    const base = { sessionID: "s", messageID: "m", agent: "build", id: "parent", tool: "shell" }
+    const push = { ...base, input: { command: "git push" } }
+    const ls = { ...base, input: { command: "ls" } }
+    await registered.tool["execute.before"]!(push)
+    await registered.tool["execute.before"]!(ls)
+    await registered.tool["execute.after"]!({ ...ls, status: "completed", result: {} })
+
+    const pending = { source: { id: "parent" }, effect: "allow" }
+    await registered.permission["evaluate"]!(pending)
+    assert.equal(pending.effect, "ask")
+
+    await registered.tool["execute.after"]!({ ...push, status: "completed", result: {} })
+    const done = { source: { id: "parent" }, effect: "allow" }
+    await registered.permission["evaluate"]!(done)
+    assert.equal(done.effect, "allow")
+  } finally {
+    await cleanup()
+  }
+})

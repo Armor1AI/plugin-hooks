@@ -52,7 +52,7 @@ export interface Runtime {
   // The deny reason, or undefined. An ask is remembered by call id for the permission hook.
   evaluate(ctx: BuildContext, args: Record<string, unknown>, tools: ToolTables): Promise<string | undefined>
   askOf(callID: string): string | undefined
-  forgetAsk(callID: string, tool: string): void
+  forgetAsk(callID: string, tool: string, args: Record<string, unknown>): void
   takeContext(callID: string): readonly string[] | undefined
   clearContext(): void
   guard(label: string, run: () => Promise<void>): Promise<void>
@@ -79,7 +79,7 @@ export function createRuntime(directory: string): Runtime {
   // OpenCode prompts from its own permission check, which runs after the before hook.
   // A list per call id: code-mode calls nested in `execute` all carry the parent's id.
   // Not cleared when a session ends, since other sessions' calls may still be waiting.
-  const pendingAsk = new Map<string, { tool: string; reason: string }[]>()
+  const pendingAsk = new Map<string, { tool: string; args: string; reason: string }[]>()
 
   const send = async (section: Section, payload: HookPayload): Promise<Decision | undefined> => {
     const config = currentConfig()
@@ -143,7 +143,7 @@ export function createRuntime(directory: string): Runtime {
           pendingContext.set(ctx.callID, existing)
         }
       }
-      if (ask !== undefined) pendingAsk.set(ctx.callID, [...(pendingAsk.get(ctx.callID) ?? []), { tool: ctx.tool, reason: ask }])
+      if (ask !== undefined) pendingAsk.set(ctx.callID, [...(pendingAsk.get(ctx.callID) ?? []), { tool: ctx.tool, args: JSON.stringify(args), reason: ask }])
       return undefined
     } catch {
       signals.record("adapter_exception")
@@ -165,10 +165,11 @@ export function createRuntime(directory: string): Runtime {
     askOf(callID) {
       return pendingAsk.get(callID)?.[0]?.reason
     },
-    forgetAsk(callID, tool) {
+    forgetAsk(callID, tool, args) {
       const asks = pendingAsk.get(callID)
       if (asks === undefined) return
-      const index = asks.findIndex((ask) => ask.tool === tool)
+      // Nested calls share the id, so the call is told apart by its tool and arguments.
+      const index = asks.findIndex((ask) => ask.tool === tool && ask.args === JSON.stringify(args))
       if (index !== -1) asks.splice(index, 1)
       if (asks.length === 0) pendingAsk.delete(callID)
     },
