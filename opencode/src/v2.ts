@@ -13,7 +13,7 @@ import {
   type BuildContext,
 } from "./event.ts"
 import { createAccumulator, createRuntime, errorDetails } from "./runtime.ts"
-import { isRecord, resolveMcpTool } from "./normalize.ts"
+import { isRecord, resolveMcpTool, toAbsolute } from "./normalize.ts"
 
 // ---------------------------------------------------------------------------
 // V2 adapter
@@ -173,8 +173,9 @@ export function createV2Setup() {
     }
 
     // Shell commands the before hook already checked, by call id: the shell hook carries
-    // only the command text. Anything else that starts a shell is checked there.
-    const checked = new Map<string, string>()
+    // only the command and its folder, and policy can depend on both. Anything else that
+    // starts a shell is checked there.
+    const checked = new Map<string, { command: string; cwd: string }>()
 
     await ctx.tool.hook("execute.before", async (event: V2ToolBefore) => {
       await rt.guard("mcp_list", () => placeable(event.tool))
@@ -186,7 +187,8 @@ export function createV2Setup() {
       )
       if (denial !== undefined) throw new Error(denial)
       if (event.tool === "shell" && typeof args["command"] === "string") {
-        checked.set(event.id, args["command"])
+        const workdir = typeof args["workdir"] === "string" ? args["workdir"] : "."
+        checked.set(event.id, { command: args["command"], cwd: toAbsolute(workdir, directory) })
       }
     })
 
@@ -203,24 +205,26 @@ export function createV2Setup() {
 
     // There is nobody to prompt here, so an ask runs.
     await ctx.shell.hook("create.before", async (event: V2ShellCreate) => {
-      const seen = [...checked].find(([, command]) => command === event.command)
+      const cwd = toAbsolute(event.cwd, directory)
+      const seen = [...checked].find(([, shell]) => shell.command === event.command && shell.cwd === cwd)
       if (seen !== undefined) {
         checked.delete(seen[0])
         return
       }
+      const args = { command: event.command, workdir: event.cwd }
       const denial = await rt.evaluate(
         { tool: "shell", sessionID: "", turnID: "", callID: "", cwd: directory },
-        { command: event.command, workdir: event.cwd },
+        args,
         V2_TOOLS,
       )
       rt.takeContext("")
-      rt.forgetAsk("", "shell")
+      rt.forgetAsk("", "shell", args)
       if (denial !== undefined) throw new Error(denial)
     })
 
     await ctx.tool.hook("execute.after", async (event: V2ToolAfter) => {
       checked.delete(event.id)
-      rt.forgetAsk(event.id, event.tool)
+      rt.forgetAsk(event.id, event.tool, argsOf(event.input))
       await rt.guard("inject", async () => {
         const contexts = rt.takeContext(event.id)
         if (contexts !== undefined && contexts.length > 0 && event.status === "completed") {

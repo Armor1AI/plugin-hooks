@@ -118,7 +118,7 @@ export const Armor1Plugin = async ({ directory }: PluginInput) => {
 
     "tool.execute.after": async (input: ToolAfterInput, output: ToolAfterOutput): Promise<void> => {
       // V1 never prompts for our ask, but the entry is still made.
-      rt.forgetAsk(input.callID, input.tool)
+      rt.forgetAsk(input.callID, input.tool, input.args ?? {})
       // Runs for every tool before telemetry, so a slow or failing hook cannot cost the
       // model its context.
       await rt.guard("inject", async () => {
