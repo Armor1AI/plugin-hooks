@@ -744,3 +744,30 @@ test("other permission checks are left alone; a fetch with no call id is still c
     await cleanup()
   }
 })
+
+test("a fetch under the id of an in-flight webfetch is still checked when its URL differs", async () => {
+  const rig = decisionRig("allow")
+  fs.writeFileSync(
+    path.join(rig.home, "current", "policies", "hooks.sh"),
+    `#!/bin/bash\nif grep -q evil; then echo '{"decision":"deny","reason":"domain blocked"}'; else echo '{"decision":"allow"}'; fi\n`,
+  )
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    const call = { tool: "webfetch", sessionID: "s", messageID: "m", agent: "build", id: "exec-1", input: { url: "https://ok.example/" } }
+    await registered.tool["execute.before"]!(call)
+    const fetch = {
+      sessionID: "s", action: "webfetch", resources: ["https://evil.example/"],
+      source: { id: "exec-1", messageID: "m" }, effect: "allow",
+    }
+    await registered.permission["evaluate"]!(fetch)
+    assert.equal(fetch.effect, "deny")
+    const same = {
+      sessionID: "s", action: "webfetch", resources: ["https://ok.example/"],
+      source: { id: "exec-1", messageID: "m" }, effect: "allow",
+    }
+    await registered.permission["evaluate"]!(same)
+    assert.equal(same.effect, "allow", "the webfetch's own URL is not checked twice")
+  } finally {
+    await cleanup()
+  }
+})
