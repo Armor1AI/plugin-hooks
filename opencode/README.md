@@ -63,7 +63,7 @@ The two differ only at the edges, so most of the code is shared:
 | | V1 | V2 |
 |---|---|---|
 | registration | `server()` returning a hooks object | `setup()` registering `ctx.*.hook` |
-| command tool | `bash` | `shell`, plus `execute` (code mode) |
+| command tool | `bash` | `shell` |
 | write tool | `apply_patch` | `patch` |
 | MCP call | a tool id reaching the hook | only inside `execute` code, read from the program text |
 | token usage | running total per message, delta computed here | per-step deltas off the event bus |
@@ -82,7 +82,7 @@ Seventeen of the twenty sections other clients install.
 | `command_execution` | enforcement | `bash` / `shell`, and on V2 any other shell OpenCode starts |
 | `file_access_read` | enforcement | `read`, `grep`, `glob` (their path, else the project dir) |
 | `file_access_write` | enforcement | `write`, `edit`, `apply_patch` / `patch` |
-| `network_access` | enforcement | `webfetch`, `websearch` |
+| `network_access` | enforcement | `webfetch`, `websearch`, and on V2 `fetch` inside `execute` |
 | `mcp` | enforcement | an MCP tool id / an MCP call parsed from `execute` code |
 | `post_shell_execution` | telemetry | command tools and V2 `execute`, after they run |
 | `post_write_file` | telemetry | write tools, after they run |
@@ -124,6 +124,13 @@ sharing the parent call's id (`packages/core/src/tool.ts`), so it is gated as `m
 reported as `post_mcp` with its real arguments and result. A deny fails that one call inside
 the program. The `execute` wrapper itself is only recorded, as `post_shell_execution` with the
 code as the command. The plugin does not parse program text.
+
+### Code Mode `fetch` is checked at the permission check
+
+A program's own `fetch` never reaches the tool hooks; OpenCode only runs its `webfetch`
+permission check on it (`packages/core/src/codemode/fetch.ts`). So `permission.hook("evaluate")`
+checks a `webfetch` as `network_access`, unless the tool hook already checked that call id
+(a direct `webfetch`), and turns a deny into OpenCode's deny and an ask into its prompt.
 
 ---
 
@@ -197,7 +204,7 @@ test/v1.test.ts          V1 adapter, token ledger, and that no hook ever throws
 test/v2.test.ts          V2 adapter: code-mode routing, MCP via tool hooks, per-session dedup
 ```
 
-**End-to-end tests** run the real `opencode` binary. 81 assertions across 11 scenarios. A fake
+**End-to-end tests** run the real `opencode` binary. 91 assertions across 13 scenarios. A fake
 model replays scripted tool calls, a stub stands in for `hooks.sh`, and everything is isolated
 into a temp directory, so the developer's own config is never touched. The `v2_*` scenarios cover the V2
 line; the rest cover V1.
@@ -206,7 +213,9 @@ line; the rest cover V1.
 |---|---|
 | `enforce`, `v2_enforce` | allow and deny for command, read, write and network, plus the reason reaching the model |
 | `patch` | writes stay enforced on GPT-class models, where `apply_patch` / `patch` replaces `write` and `edit` |
-| `mcp_tools`, `v2_codemode` | MCP traffic against a stub, and the V2 code-mode wrapper reported as a command |
+| `mcp_tools`, `v2_codemode` | MCP traffic against a stub, and the V2 code-mode wrapper recorded, not enforced |
+| `v2_codemode_inner` | a shell and a `fetch` called from code mode are checked: `rm -rf` and a blocked domain are denied |
+| `v2_codemode_fetch` | a `fetch` from default code mode (no `full_codemode`) is checked and denied |
 | `tokens`, `v2_tokens` | token counts flushed per turn |
 | `anthropic` | cache-creation tokens, which only exist in Anthropic's wire format |
 | `subagent` | subagent usage attributed separately from its parent |

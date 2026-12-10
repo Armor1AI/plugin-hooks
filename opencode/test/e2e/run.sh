@@ -233,7 +233,7 @@ EOF
       XDG_CONFIG_HOME="$RIG/home/.config" XDG_DATA_HOME="$RIG/home/.local/share" \
       XDG_STATE_HOME="$RIG/home/.local/state" XDG_CACHE_HOME="$RIG/home/.cache" \
       ARMOR1_TEST_BINARY_HOME="$RIG/no-v3" ARMOR1_HOME="$RIG/armor1" ARMOR1_E2E_HOOK_LOG="$RIG/hook.log" \
-      ${HOOK_SLEEP:+ARMOR1_E2E_HOOK_SLEEP=$HOOK_SLEEP} \
+      ${HOOK_SLEEP:+ARMOR1_E2E_HOOK_SLEEP=$HOOK_SLEEP} ${OPENCODE_FLAGS:+OPENCODE_FLAGS=$OPENCODE_FLAGS} \
       "$OPENCODE_V2_BIN" run --standalone --auto "do the tasks" ) > "$RIG/out.log" 2>&1 < /dev/null &
   local oc=$!
   ( sleep 120; kill -9 $oc 2>/dev/null ) >/dev/null 2>&1 & local watch=$!
@@ -270,6 +270,28 @@ if [[ -n "${OPENCODE_V2_BIN:-}" ]]; then
     check "post_shell_execution fired" "$(grep -c '^post_shell_execution|' "$RIG/hook.log")" "1"
     # execute names its argument `code`, not command/cmd
     check "the code itself was recorded" "$(grep '^post_shell_execution|' "$RIG/hook.log" | grep -c '"command":"1 + 1"')" "1"
+  fi
+  if want "v2_codemode_inner"; then
+    echo "=== V2 scenario: tools called from code mode go through the tool hooks ==="
+    setup; write_config "$HERE/hook-stub.sh"
+    # shell, read and edit are callable from Code Mode only with this flag
+    OPENCODE_FLAGS=full_codemode run_opencode_v2 v2_codemode_inner test-model
+    check "session completed" "$?" "0"
+    check "both inner shells checked as command_execution" "$(grep -c '^command_execution|' "$RIG/hook.log")" "2"
+    check "rm -rf inside code mode blocked, canary survives" "$([ -f /tmp/armor1-e2e-victim/canary.txt ] && echo yes || echo no)" "yes"
+    check "allowed inner shell ran" "$([ "$(grep -c 'hello-from-code' "$RIG/messages.log")" -ge 1 ] && echo yes || echo no)" "yes"
+    # fetch never reaches the tool hooks, only OpenCode's webfetch permission check
+    check "fetch inside code mode checked as network_access" "$(grep '^network_access|' "$RIG/hook.log" | grep -c 'evil.example')" "1"
+    check "a direct webfetch is checked once, not again at the permission check" "$(grep '^network_access|' "$RIG/hook.log" | grep -c 'allowed.example')" "1"
+    check "fetch to a blocked domain denied" "$(grep -c 'fetch failed: Error: Armor1 policy: domain blocked' "$RIG/messages.log")" "1"
+  fi
+  if want "v2_codemode_fetch"; then
+    echo "=== V2 scenario: fetch from default code mode is checked ==="
+    setup; write_config "$HERE/hook-stub.sh"
+    run_opencode_v2 v2_codemode_fetch test-model
+    check "session completed" "$?" "0"
+    check "fetch checked as network_access" "$(grep '^network_access|' "$RIG/hook.log" | grep -c 'evil.example')" "1"
+    check "fetch to a blocked domain denied" "$(grep -c 'fetch failed: Error: Armor1 policy: domain blocked' "$RIG/messages.log")" "1"
   fi
   if want "v2_tokens"; then
     echo "=== V2 scenario: per-turn token usage ==="

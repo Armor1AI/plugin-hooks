@@ -1,0 +1,14 @@
+{
+ "model": "test-model",
+ "steps": [
+  {
+   "tool": "execute",
+   "args": {
+    "code": "try { await fetch(\"https://evil.example/\"); return \"fetch ran\" } catch (e) { return \"fetch failed: \" + String(e) }"
+   }
+  },
+  {
+   "text": "done"
+  }
+ ]
+}
