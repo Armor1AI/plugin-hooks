@@ -261,15 +261,15 @@ if [[ -n "${OPENCODE_V2_BIN:-}" ]]; then
     check "post_shell_execution only for the allowed command" "$(grep -c '^post_shell_execution|' "$RIG/hook.log")" "1"
   fi
   if want "v2_codemode"; then
-    echo "=== V2 scenario: code mode is a command-execution surface ==="
+    echo "=== V2 scenario: code mode is recorded, not enforced ==="
     setup; write_config "$HERE/hook-stub.sh"
     run_opencode_v2 v2_codemode test-model
     check "session completed" "$?" "0"
-    check "execute routes to command_execution" "$(grep -c '^command_execution|' "$RIG/hook.log")" "1"
-    # the silent hole: execute names its argument `code`, so reading only
-    # command/cmd handed the policy an empty string while the section looked fine
-    check "the code itself reached the policy" "$(grep '^command_execution|' "$RIG/hook.log" | grep -c '"command":"1 + 1"')" "1"
+    # every tool the code calls goes through the tool hooks itself
+    check "execute is not checked as command_execution" "$(grep -c '^command_execution|' "$RIG/hook.log")" "0"
     check "post_shell_execution fired" "$(grep -c '^post_shell_execution|' "$RIG/hook.log")" "1"
+    # execute names its argument `code`, not command/cmd
+    check "the code itself was recorded" "$(grep '^post_shell_execution|' "$RIG/hook.log" | grep -c '"command":"1 + 1"')" "1"
   fi
   if want "v2_tokens"; then
     echo "=== V2 scenario: per-turn token usage ==="
