@@ -179,8 +179,9 @@ export function createV2Setup() {
     // only the command and its folder, and policy can depend on both. Anything else that
     // starts a shell is checked there.
     const checked = new Map<string, { command: string; cwd: string }>()
-    // webfetch calls the before hook already checked, by call id. Code Mode's `fetch` never
-    // reaches the tool hooks, only OpenCode's webfetch permission check.
+    // URLs the before hook already checked, by call id and URL: Code Mode's `fetch` never
+    // reaches the tool hooks, only OpenCode's webfetch permission check, and may run under
+    // the id of a call that fetched something else.
     const fetched = new Set<string>()
 
     await ctx.tool.hook("execute.before", async (event: V2ToolBefore) => {
@@ -192,7 +193,7 @@ export function createV2Setup() {
         V2_TOOLS,
       )
       if (denial !== undefined) throw new Error(denial)
-      if (event.tool === "webfetch") fetched.add(event.id)
+      if (event.tool === "webfetch") fetched.add(`${event.id} ${String(args["url"])}`)
       if (event.tool === "shell" && typeof args["command"] === "string") {
         const workdir = typeof args["workdir"] === "string" ? args["workdir"] : "."
         checked.set(event.id, { command: args["command"], cwd: toAbsolute(workdir, directory) })
@@ -205,7 +206,7 @@ export function createV2Setup() {
       await rt.guard("permission", async () => {
         // A check with no call id cannot be one the tool hook saw.
         const id = event.source?.id ?? ""
-        const urls = event.action === "webfetch" && !fetched.has(id) ? event.resources : []
+        const urls = event.action === "webfetch" ? event.resources.filter((url) => !fetched.has(`${id} ${url}`)) : []
         for (const url of urls) {
           const denial = await rt.evaluate(context(event.sessionID, "webfetch", id, event.source?.messageID ?? ""), { url }, V2_TOOLS)
           if (denial === undefined) continue
@@ -242,7 +243,7 @@ export function createV2Setup() {
 
     await ctx.tool.hook("execute.after", async (event: V2ToolAfter) => {
       checked.delete(event.id)
-      fetched.delete(event.id)
+      fetched.delete(`${event.id} ${String(argsOf(event.input)["url"])}`)
       rt.forgetAsk(event.id, event.tool, argsOf(event.input))
       await rt.guard("inject", async () => {
         const contexts = rt.takeContext(event.id)
