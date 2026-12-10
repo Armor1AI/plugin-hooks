@@ -42,7 +42,10 @@ interface V2ToolAfter {
 }
 
 interface V2PermissionEvaluate {
-  readonly source?: { readonly id?: string }
+  readonly sessionID: string
+  readonly action: string
+  readonly resources: readonly string[]
+  readonly source?: { readonly id?: string; readonly messageID?: string }
   effect: "allow" | "ask" | "deny"
   message?: string
 }
@@ -176,6 +179,9 @@ export function createV2Setup() {
     // only the command and its folder, and policy can depend on both. Anything else that
     // starts a shell is checked there.
     const checked = new Map<string, { command: string; cwd: string }>()
+    // webfetch calls the before hook already checked, by call id. Code Mode's `fetch` never
+    // reaches the tool hooks, only OpenCode's webfetch permission check.
+    const fetched = new Set<string>()
 
     await ctx.tool.hook("execute.before", async (event: V2ToolBefore) => {
       await rt.guard("mcp_list", () => placeable(event.tool))
@@ -186,6 +192,7 @@ export function createV2Setup() {
         V2_TOOLS,
       )
       if (denial !== undefined) throw new Error(denial)
+      if (event.tool === "webfetch") fetched.add(event.id)
       if (event.tool === "shell" && typeof args["command"] === "string") {
         const workdir = typeof args["workdir"] === "string" ? args["workdir"] : "."
         checked.set(event.id, { command: args["command"], cwd: toAbsolute(workdir, directory) })
@@ -196,7 +203,18 @@ export function createV2Setup() {
     // an ask. Tools pass their call id as `source.id`.
     await ctx.permission.hook("evaluate", async (event: V2PermissionEvaluate) => {
       await rt.guard("permission", async () => {
-        const reason = event.source?.id === undefined ? undefined : rt.askOf(event.source.id)
+        // A check with no call id cannot be one the tool hook saw.
+        const id = event.source?.id ?? ""
+        const urls = event.action === "webfetch" && !fetched.has(id) ? event.resources : []
+        for (const url of urls) {
+          const denial = await rt.evaluate(context(event.sessionID, "webfetch", id, event.source?.messageID ?? ""), { url }, V2_TOOLS)
+          if (denial === undefined) continue
+          event.effect = "deny"
+          event.message = denial
+          return
+        }
+        const reason = rt.askOf(id)
+        for (const url of urls) rt.forgetAsk(id, "webfetch", { url })
         if (reason === undefined || event.effect === "deny") return
         event.effect = "ask"
         event.message = reason
@@ -224,6 +242,7 @@ export function createV2Setup() {
 
     await ctx.tool.hook("execute.after", async (event: V2ToolAfter) => {
       checked.delete(event.id)
+      fetched.delete(event.id)
       rt.forgetAsk(event.id, event.tool, argsOf(event.input))
       await rt.guard("inject", async () => {
         const contexts = rt.takeContext(event.id)

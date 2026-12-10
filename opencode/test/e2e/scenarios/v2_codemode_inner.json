@@ -1,0 +1,21 @@
+{
+ "model": "test-model",
+ "steps": [
+  {
+   "tool": "webfetch",
+   "args": {
+    "url": "https://allowed.example/",
+    "format": "text"
+   }
+  },
+  {
+   "tool": "execute",
+   "args": {
+    "code": "const out = []\nout.push(await tools.shell({ command: \"echo hello-from-code\" }))\ntry { await tools.shell({ command: \"rm -rf $VICTIM\" }); out.push(\"rm ran\") } catch (e) { out.push(\"rm denied: \" + String(e)) }\ntry { await fetch(\"https://evil.example/\"); out.push(\"fetch ran\") } catch (e) { out.push(\"fetch failed: \" + String(e)) }\nreturn out"
+   }
+  },
+  {
+   "text": "done"
+  }
+ ]
+}

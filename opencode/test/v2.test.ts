@@ -663,3 +663,84 @@ test("an allowed call nested under the same id does not remove a sibling's ask",
     await cleanup()
   }
 })
+
+test("a fetch from Code Mode is checked as network_access at the permission check", async () => {
+  const rig = decisionRig("deny")
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    const fetch = {
+      sessionID: "s", action: "webfetch", resources: ["https://evil.example/x"],
+      source: { id: "exec-1", messageID: "m" }, effect: "allow",
+    }
+    await registered.permission["evaluate"]!(fetch)
+    assert.equal(fetch.effect, "deny")
+    assert.equal((fetch as { message?: string }).message, "armor1 says deny")
+    const [payload] = rig.payloads()
+    assert.equal(payload.armor1.section, "network_access")
+    assert.deepEqual(payload.tool_input, { url: "https://evil.example/x" })
+    assert.equal(payload.call_id, "exec-1")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("a webfetch the tool hook checked is not checked again at the permission check", async () => {
+  const rig = decisionRig("allow")
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    const call = { tool: "webfetch", sessionID: "s", messageID: "m", agent: "build", id: "w1", input: { url: "https://ok.example/" } }
+    await registered.tool["execute.before"]!(call)
+    assert.equal(rig.payloads().length, 1)
+    const check = {
+      sessionID: "s", action: "webfetch", resources: ["https://ok.example/"],
+      source: { id: "w1", messageID: "m" }, effect: "allow",
+    }
+    await registered.permission["evaluate"]!(check)
+    assert.equal(check.effect, "allow")
+    assert.equal(rig.payloads().length, 1, "checked once, by the tool hook")
+
+    await registered.tool["execute.after"]!({ ...call, status: "completed", result: {} })
+    const later = { ...check, effect: "allow" }
+    await registered.permission["evaluate"]!(later)
+    assert.equal(rig.payloads().filter((p: { armor1: { section: string } }) => p.armor1.section === "network_access").length, 2,
+      "once the call ends, a fetch under its id is checked again")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("an ask on a Code Mode fetch prompts once and is not left behind", async () => {
+  const rig = decisionRig("ask")
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    const fetch = {
+      sessionID: "s", action: "webfetch", resources: ["https://new.example/"],
+      source: { id: "exec-1", messageID: "m" }, effect: "allow",
+    }
+    await registered.permission["evaluate"]!(fetch)
+    assert.equal(fetch.effect, "ask")
+    assert.equal((fetch as { message?: string }).message, "armor1 says ask")
+
+    const other = { sessionID: "s", action: "artifact_publish", resources: ["x"], source: { id: "exec-1", messageID: "m" }, effect: "allow" }
+    await registered.permission["evaluate"]!(other)
+    assert.equal(other.effect, "allow", "the fetch's ask does not carry over to the next check under the same id")
+  } finally {
+    await cleanup()
+  }
+})
+
+test("other permission checks are left alone; a fetch with no call id is still checked", async () => {
+  const rig = decisionRig("deny")
+  const { registered, cleanup } = await busSetup(rig.home, [])
+  try {
+    const edit = { sessionID: "s", action: "edit", resources: ["/work/a"], source: { id: "c9", messageID: "m" }, effect: "allow" }
+    await registered.permission["evaluate"]!(edit)
+    assert.equal(edit.effect, "allow")
+    assert.equal(rig.payloads().length, 0)
+    const noSource = { sessionID: "s", action: "webfetch", resources: ["https://evil.example/"], effect: "allow" }
+    await registered.permission["evaluate"]!(noSource)
+    assert.equal(noSource.effect, "deny", "a fetch with no call id is still checked")
+  } finally {
+    await cleanup()
+  }
+})
